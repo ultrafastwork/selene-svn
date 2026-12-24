@@ -2910,6 +2910,7 @@ dependencies = [
  "nsh-testing",
  "quick-xml",
  "tempfile",
+ "unicode-segmentation",
  "windows-sys 0.101.0",
 ]
 

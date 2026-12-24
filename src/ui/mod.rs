@@ -6,6 +6,7 @@ mod diff;
 mod incoming;
 mod palette;
 mod resolve;
+mod revert;
 
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
@@ -28,6 +29,7 @@ use crate::{
 use commit::Commit;
 use incoming::Update;
 use resolve::Resolve;
+use revert::Reverts;
 
 type Client = Arc<dyn SvnBackend>;
 
@@ -61,11 +63,18 @@ struct State {
     update: Update,
     loaded: incoming::Loaded,
     resolve: Resolve,
+    reverts: Reverts,
     window: Stored<WindowRef>,
 }
 
 impl State {
-    fn new(commit: Commit, update: Update, resolve: Resolve, window: WindowRef) -> State {
+    fn new(
+        commit: Commit,
+        update: Update,
+        resolve: Resolve,
+        reverts: Reverts,
+        window: WindowRef,
+    ) -> State {
         let client = resource(
             || Some(()),
             |(), _| in_background(|_| Ok(Arc::new(SvnCli::discover()?) as Client)),
@@ -105,6 +114,7 @@ impl State {
             update,
             loaded: update.load(client, folder),
             resolve,
+            reverts,
             window: stored(window),
         }
     }
@@ -118,7 +128,10 @@ impl State {
 
     /// Whether something runs that changes the working copy.
     fn busy(self) -> bool {
-        self.commit.running() || self.update.running() || self.resolve.running()
+        self.commit.running()
+            || self.update.running()
+            || self.resolve.running()
+            || self.reverts.running()
     }
 
     /// The change whose diff shows.
@@ -162,6 +175,7 @@ impl State {
                             self.tab.set(Tab::Changes);
                             self.update.folder_changed();
                             self.resolve.folder_changed();
+                            self.reverts.folder_changed();
                             self.folder.set(Some(folder));
                         });
                     }
@@ -205,6 +219,7 @@ pub fn App() -> impl IntoElement {
     let commit = Commit::new();
     let update = Update::new();
     let resolve = Resolve::new();
+    let reverts = Reverts::new();
     app_window()
         .id("main")
         .title("Selene".to_owned())
@@ -217,18 +232,20 @@ pub fn App() -> impl IntoElement {
                 !commit.running()
                     && !update.running()
                     && !resolve.running()
+                    && !reverts.running()
                     && resolve.unfinished() == 0,
             );
             attributes
         })
         .content(move || {
             let window = current_window();
-            let state = State::new(commit, update, resolve, window);
+            let state = State::new(commit, update, resolve, reverts, window);
             state.window.with(|window| {
                 window.on_close_press(move |_| {
                     commit.close_pressed();
                     update.close_pressed();
                     resolve.close_pressed(state);
+                    reverts.close_pressed();
                 });
             });
             let page = computed(move || {

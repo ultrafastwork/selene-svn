@@ -85,6 +85,12 @@ impl Commit {
         });
     }
 
+    /// Ticks `paths` that were ticked before.
+    pub fn tick_again(self, paths: &[String]) {
+        self.ticked
+            .update(|ticked| ticked.extend(paths.iter().cloned()));
+    }
+
     /// Forgets the ticks of paths that are not in `changes`, so one that comes
     /// back much later is not ticked by surprise.
     pub fn keep_only(self, changes: &[Change]) {

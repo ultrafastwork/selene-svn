@@ -111,31 +111,44 @@ pub enum RevertProblem {
 }
 
 impl RevertProblem {
-    /// What happened and what to do about it.
-    pub fn explanation(self) -> &'static str {
+    /// What happened to `name`, and what to do about it.
+    pub fn explanation(self, name: &str) -> (String, &'static str) {
+        let show = "Your version from before is kept. Copy what you need from it.";
         match self {
-            RevertProblem::Changed => {
-                "This changed since it was shown here, so nothing was reverted. Look at it again, then try once more."
-            }
-            RevertProblem::InUse => {
-                "Another program is using this, so nothing was reverted. Close it there, then try again."
-            }
-            RevertProblem::NotKept => {
-                "Selene couldn't keep a copy of the version from before, so nothing was reverted."
-            }
-            RevertProblem::NotWritten => "The file couldn't be written, so it is as it was.",
-            RevertProblem::Unsupported => "Selene can't revert this safely, so it changed nothing.",
-            RevertProblem::Failed => "Subversion couldn't revert this. Nothing changed.",
-            RevertProblem::Partly => "Only a part was reverted. The versions from before are kept.",
-            RevertProblem::ChangedAfter => {
-                "This changed after the revert, so nothing was written. Your version from before is kept: copy what you need from it."
-            }
-            RevertProblem::UndoInUse => {
-                "Another program is using this, so nothing was written. Close it there, then press Undo again."
-            }
-            RevertProblem::NotUndone => {
-                "Not everything could be brought back. Your version from before is kept: copy what you need from it."
-            }
+            RevertProblem::Changed => (
+                format!("{name} changed since it was shown here, so nothing was reverted."),
+                "Look at it again, then try once more.",
+            ),
+            RevertProblem::InUse => (
+                format!("Another program is using {name}, so nothing was reverted."),
+                "Close it there, then try again.",
+            ),
+            RevertProblem::NotKept => (
+                format!("Selene couldn't keep a copy of {name}, so nothing was reverted."),
+                "",
+            ),
+            RevertProblem::NotWritten => (
+                format!("{name} couldn't be written, so nothing was reverted."),
+                "",
+            ),
+            RevertProblem::Unsupported => (
+                format!("Selene can't revert {name} safely, so nothing changed."),
+                "",
+            ),
+            RevertProblem::Failed => (format!("Subversion couldn't revert {name}."), ""),
+            RevertProblem::Partly => (
+                format!("Only a part of {name} was reverted."),
+                "The versions from before are kept.",
+            ),
+            RevertProblem::ChangedAfter => (
+                format!("{name} changed after the revert, so nothing was written."),
+                show,
+            ),
+            RevertProblem::UndoInUse => (
+                format!("Another program is using {name}, so nothing was written."),
+                "Close it there, then try again.",
+            ),
+            RevertProblem::NotUndone => (format!("Not all of {name} could be brought back."), show),
         }
     }
 }

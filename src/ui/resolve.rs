@@ -26,7 +26,7 @@ use nsh_core::{
 use super::{
     State, Tab, action, caption, centered,
     commit::{note, words},
-    in_background, palette, segment, segments,
+    in_background, palette, revert, segment, segments,
 };
 use crate::{
     merge::{self, Left, Merge},
@@ -183,6 +183,16 @@ impl Resolve {
         self.stage.set(Stage::Idle);
     }
 
+    /// Something newer has to be said.
+    pub fn hide_outcome(self) {
+        if self
+            .stage
+            .with_untracked(|s| matches!(s, Stage::Done { .. }))
+        {
+            self.stage.set(Stage::Idle);
+        }
+    }
+
     /// The user asked to close the window. It waits for a result being written, and
     /// asks before choices are lost.
     pub fn close_pressed(self, state: State) {
@@ -243,9 +253,9 @@ impl Resolve {
     }
 }
 
-/// Where the versions from before a resolve go: `%LOCALAPPDATA%\app.selene.svn\kept`.
+/// Where the versions from before a resolve or a revert go: `%LOCALAPPDATA%\app.selene.svn\kept`.
 /// The settings are in `%APPDATA%`, which can be copied between computers.
-fn kept_folder() -> Option<PathBuf> {
+pub fn kept_folder() -> Option<PathBuf> {
     let data = nsh_core::data_dir()?;
     let local = || {
         let roaming = env::var_os("APPDATA")?;
@@ -375,14 +385,7 @@ pub fn outcome(state: State) -> impl IntoElement {
                         palette::muted(),
                     )),
             )
-            .child(small("Show them", move || {
-                let shown = open_path(kept.clone());
-                spawn(async move {
-                    if let Err(error) = shown.await {
-                        log::warn!("could not show the kept versions: {error}");
-                    }
-                });
-            }))
+            .child(small("Show them", move || revert::show(kept.clone())))
             .child(when(
                 move || next.with(Option::is_some),
                 move || {
@@ -395,7 +398,7 @@ pub fn outcome(state: State) -> impl IntoElement {
     })
 }
 
-fn small(label: &'static str, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
+pub fn small(label: &'static str, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
     action(label, false, on_press).px_3().py(px(6.0))
 }
 
