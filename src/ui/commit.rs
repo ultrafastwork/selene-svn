@@ -116,10 +116,9 @@ impl State {
         summary.ticked > 0
             && !self.commit.running()
             && self.commit.message.with(|m| !m.trim().is_empty())
-            // While another folder loads, the list is still the old one's.
-            && self.snapshot.with(|s| {
-                s.is_some_and(|s| self.folder.with(|f| f.as_ref() == Some(&s.working_copy.path)))
-            })
+            && self
+                .snapshot
+                .with(|s| s.is_some_and(|s| self.is_current(s)))
     }
 
     fn start_commit(self) {

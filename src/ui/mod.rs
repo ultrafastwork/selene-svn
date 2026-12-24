@@ -90,6 +90,13 @@ impl State {
         }
     }
 
+    /// Whether the snapshot is of the folder that is open. It is still the last one's
+    /// while another folder loads, and when that one can't be read.
+    fn is_current(self, snapshot: &Snapshot) -> bool {
+        self.folder
+            .with(|f| f.as_ref() == Some(&snapshot.working_copy.path))
+    }
+
     /// The change whose diff shows.
     fn current(self) -> Option<Change> {
         let changes = self.snapshot.get()?.changes;
@@ -205,7 +212,14 @@ pub fn App() -> impl IntoElement {
 }
 
 fn header(state: State) -> impl IntoElement {
-    let working_copy = computed(move || state.snapshot.get().map(|s| s.working_copy));
+    let working_copy = computed(move || {
+        let snapshot = state.snapshot.get().filter(|s| state.is_current(s))?;
+        state
+            .snapshot
+            .error()
+            .is_none()
+            .then_some(snapshot.working_copy)
+    });
     let name = move || {
         let folder = state.folder.get();
         let name = folder.as_deref().and_then(|f| f.file_name());

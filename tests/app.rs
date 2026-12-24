@@ -83,6 +83,25 @@ fn explains_a_folder_that_is_not_a_working_copy() {
     )));
 }
 
+#[test]
+fn a_folder_that_did_not_open_does_not_show_the_last_ones_place() {
+    let fixture = Fixture::new();
+    let plain = tempfile::tempdir().unwrap();
+    let mut app = start();
+    open(&mut app, &fixture.wc);
+    app.wait_for("^/  ·  r1").unwrap();
+
+    app.on_pick_paths(vec![plain.path().to_path_buf()]).unwrap();
+    app.press("Open…").unwrap();
+    app.wait_for("Selene can't show this").unwrap();
+    assert!(!app.shows("^/  ·  r1"));
+
+    // It comes back with the folder it belongs to.
+    app.on_pick_paths(vec![fixture.wc.clone()]).unwrap();
+    app.press("Open…").unwrap();
+    app.wait_for("^/  ·  r1").unwrap();
+}
+
 /// The names of what is in `folder`.
 fn names_in(folder: &Path) -> Vec<String> {
     let entries = fs::read_dir(folder).unwrap();
