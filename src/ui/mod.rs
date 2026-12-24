@@ -39,6 +39,8 @@ struct Snapshot {
 struct State {
     client: Resource<Client, SvnError>,
     folder: Signal<Option<PathBuf>>,
+    /// The folder the user chose, until it has opened and is remembered.
+    chosen: Stored<Option<PathBuf>>,
     snapshot: Resource<Snapshot, SvnError>,
     /// The path the user picked; the first change shows until then.
     picked: Signal<Option<String>>,
@@ -54,14 +56,22 @@ impl State {
             |(), _| in_background(|_| Ok(Arc::new(SvnCli::discover()?) as Client)),
         );
         let folder = signal(recent::first_folder());
+        let chosen = stored(None);
         let snapshot = resource(
             move || Some((client.get()?, folder.get()?)),
-            |(client, folder), _| async move {
+            move |(client, folder), _| async move {
+                let root = folder.clone();
                 let (working_copy, changes) = in_background(move |cancel| {
-                    let working_copy = client.info(&folder, cancel)?;
-                    Ok((working_copy, client.status(&folder, cancel)?))
+                    let working_copy = client.info(&root, cancel)?;
+                    Ok((working_copy, client.status(&root, cancel)?))
                 })
                 .await?;
+                if chosen
+                    .with(|chosen| chosen.take_if(|f| *f == folder))
+                    .is_some()
+                {
+                    recent::remember(&folder);
+                }
                 Ok(Snapshot {
                     working_copy: Rc::new(working_copy),
                     changes: Rc::new(changes),
@@ -71,6 +81,7 @@ impl State {
         State {
             client,
             folder,
+            chosen,
             snapshot,
             picked: signal(None),
             filter: signal(String::new()),
@@ -104,7 +115,7 @@ impl State {
             match picked.await {
                 Ok(Some(paths)) => {
                     if let Some(folder) = paths.into_iter().next() {
-                        recent::remember(&folder);
+                        self.chosen.replace(Some(folder.clone()));
                         batch(|| {
                             self.picked.set(None);
                             self.filter.set(String::new());

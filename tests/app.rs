@@ -107,6 +107,30 @@ fn a_folder_that_opened_is_remembered_in_a_settings_folder_of_its_own() {
     app.wait_for("wc & co").unwrap();
 }
 
+#[test]
+fn a_folder_that_did_not_open_is_not_remembered() {
+    let fixture = Fixture::new();
+    let plain = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+
+    let mut app = start_in(support.path());
+    open(&mut app, plain.path());
+    app.wait_for("Selene can't show this").unwrap();
+    drop(app);
+    let mut app = start_in(support.path());
+    app.wait_for("Open a working copy").unwrap();
+
+    // Nor does it replace the last one that did.
+    open(&mut app, &fixture.wc);
+    app.wait_for("9 changes").unwrap();
+    app.on_pick_paths(vec![plain.path().to_path_buf()]).unwrap();
+    app.press("Open…").unwrap();
+    app.wait_for("Selene can't show this").unwrap();
+    drop(app);
+    let mut app = start_in(support.path());
+    app.wait_for("9 changes").unwrap();
+}
+
 /// Opens the fixture and waits for its list.
 fn open_list(app: &mut Headless, fixture: &Fixture, count: &str) {
     open(app, &fixture.wc);
