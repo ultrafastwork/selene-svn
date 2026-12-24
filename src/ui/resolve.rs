@@ -36,7 +36,8 @@ use crate::{
     },
 };
 
-/// Longer texts open the editor only when asked: it takes memory for a second copy.
+/// Longer texts open the editor only when asked, and without colors: both take memory
+/// for a second copy.
 const LONG: usize = 512 * 1024;
 
 /// How many of the original lines show beside a conflict.
@@ -594,12 +595,16 @@ fn texts(state: State, draft: &Draft, editable: bool, shown: ComponentRef<Editor
         .child(when(
             move || !editing.get(),
             move || {
-                resizable_panel().size(px(52.0)).fixed(true).child(
-                    view()
-                        .p_2()
-                        .flex_row()
-                        .child(small("Edit the result", move || editing.set(true))),
-                )
+                resizable_panel()
+                    .size(px(52.0))
+                    .min_size(px(52.0))
+                    .fixed(true)
+                    .child(
+                        view()
+                            .p_2()
+                            .flex_row()
+                            .child(small("Edit the result", move || editing.set(true))),
+                    )
             },
         ))
         .into_element()
@@ -668,6 +673,8 @@ fn sides(
                 .new_value(SharedString::from(merge::side(parts, Choice::Theirs)))
                 .language(name.to_owned())
                 .expand_all(parts.iter().any(same))
+                // Its tint of the line numbers is red, and has no class.
+                .background(false)
                 .classes(palette::conflict())
                 .annotations(annotations)
                 .render_annotation(move |annotation: &DiffAnnotation| {
@@ -738,6 +745,8 @@ fn choices(
         .gap_2()
         .px_3()
         .py_2()
+        // The diff's own font is for code.
+        .font_family("Segoe UI, sans-serif")
         .child(
             segments()
                 .child(take("Mine", Choice::Mine, "mine"))
@@ -758,6 +767,7 @@ fn choices(
 /// The text as it will be written.
 fn result(state: State, draft: &Draft, shown: ComponentRef<Editor>) -> AnyElement {
     let start = untracked(|| draft.with(|merge| merge.text().to_owned()));
+    let colors = start.len() <= LONG;
     let name = draft.0.path.rsplit('/').next().unwrap_or_default();
     let tints = {
         let draft = draft.clone();
@@ -785,6 +795,7 @@ fn result(state: State, draft: &Draft, shown: ComponentRef<Editor>) -> AnyElemen
             editor()
                 .default_value(SharedString::from(start))
                 .language(name.to_owned())
+                .highlighting(colors)
                 .read_only(move || state.busy())
                 .decorations(tints)
                 .on_change(typed)

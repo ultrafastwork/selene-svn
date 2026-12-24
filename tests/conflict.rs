@@ -280,3 +280,29 @@ fn a_result_that_svn_could_not_record_can_be_recorded_later() {
     assert_eq!(fixture.read("a.txt"), "b\n");
     assert_eq!(kinds(&fixture), modified("a.txt"));
 }
+
+#[test]
+fn a_conflict_of_a_merge_is_resolved_too() {
+    let fixture = Fixture::empty();
+    fs::create_dir(fixture.wc.join("trunk")).unwrap();
+    fixture.write("trunk/a.txt", BASE);
+    fixture.commit_all();
+    fixture.svn(&["copy", "trunk", "branch"]);
+    fixture.write("branch/a.txt", &BASE.replace("two", "branch"));
+    fixture.write("trunk/a.txt", &BASE.replace("two", "trunk"));
+    fixture.commit_all();
+    fixture.svn(&["merge", "--accept", "postpone", "^/branch", "trunk"]);
+
+    let path = "trunk/a.txt";
+    assert!(fixture.read(path).contains("<<<<<<< .working"));
+    let found = kinds(&fixture);
+    let beside = found.iter().filter(|k| k.1 == ChangeKind::BesideConflict);
+    assert_eq!(beside.count(), 3, "{found:?}");
+    let conflict = read(&fixture, path);
+    let both = Resolution::Choices(vec![Choice::Both]);
+    resolve(&fixture, path, &conflict, both).unwrap();
+    assert_eq!(fixture.read(path), BASE.replace("two", "trunk\nbranch"));
+    let left = kinds(&fixture);
+    assert!(left.contains(&(path.to_owned(), ChangeKind::Modified)));
+    assert!(!left.iter().any(|k| k.1 == ChangeKind::BesideConflict));
+}

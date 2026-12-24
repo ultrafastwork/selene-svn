@@ -588,7 +588,7 @@ fn footer(state: State, summary: Memo<Option<Summary>>) -> impl IntoElement {
                             n => format!("{n} items will conflict."),
                         };
                         format!(
-                            "{what} Your version is kept. Selene can't resolve conflicts yet, so use TortoiseSVN or svn for that."
+                            "{what} Your version is kept, and you choose what to take after the update."
                         )
                     },
                     palette::deleted(),

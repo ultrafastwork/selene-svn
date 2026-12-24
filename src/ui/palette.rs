@@ -99,11 +99,13 @@ pub fn conflict() -> DiffViewClasses {
     classes.line_deleted = Some("bg-[#4a57d1]/10 dark:bg-[#a9b4ff]/10".into());
     classes.word_deleted = Some("bg-[#4a57d1]/20 dark:bg-[#a9b4ff]/25".into());
     classes.indicator_deleted = Some("bg-[#4a57d1] dark:bg-[#a9b4ff]".into());
-    classes.line_number_deleted = Some("text-[#4a57d1] dark:text-[#a9b4ff]".into());
+    classes.line_number_deleted =
+        Some("bg-[#4a57d1]/10 dark:bg-[#a9b4ff]/10 text-[#4a57d1] dark:text-[#a9b4ff]".into());
     classes.line_added = Some("bg-[#0f766e]/10 dark:bg-[#5cd6c8]/10".into());
     classes.word_added = Some("bg-[#0f766e]/20 dark:bg-[#5cd6c8]/25".into());
     classes.indicator_added = Some("bg-[#0f766e] dark:bg-[#5cd6c8]".into());
-    classes.line_number_added = Some("text-[#0f766e] dark:text-[#5cd6c8]".into());
+    classes.line_number_added =
+        Some("bg-[#0f766e]/10 dark:bg-[#5cd6c8]/10 text-[#0f766e] dark:text-[#5cd6c8]".into());
     classes.annotation = Some("bg-[#f5f6fb] dark:bg-[#161a26]".into());
     classes
 }
