@@ -1,15 +1,41 @@
 //! The diff of the current change.
 
-use nsh_base::{DiffLayout, DiffStats, DiffView, button, diff_view};
+use nsh_base::{DiffLayout, DiffStats, DiffView, diff_view};
 use nsh_core::{EllipsizeMode, prelude::*};
 
-use super::{State, caption, centered, in_background, palette};
-use crate::svn::{Change, ChangeKind, Diff, SvnError};
+use super::{State, Tab, caption, centered, in_background, incoming, palette, segment, segments};
+use crate::svn::{Change, ChangeKind, Diff, IncomingItem, SvnError};
 
-/// A loaded diff, with the change it belongs to so the two always match.
+/// What the diff is of.
+#[derive(Clone)]
+enum Subject {
+    Local(Change),
+    /// What the server did, and the revision it is from.
+    Incoming(IncomingItem, u64),
+}
+
+impl Subject {
+    fn of(state: State) -> Option<Subject> {
+        match state.tab.get() {
+            Tab::Changes => state.current().map(Subject::Local),
+            Tab::Incoming => state
+                .current_incoming()
+                .map(|(item, revision)| Subject::Incoming(item, revision)),
+        }
+    }
+
+    fn change(&self) -> &Change {
+        match self {
+            Subject::Local(change) => change,
+            Subject::Incoming(item, _) => &item.change,
+        }
+    }
+}
+
+/// A loaded diff, with its subject so the two always match.
 #[derive(Clone)]
 struct Loaded {
-    change: Change,
+    subject: Subject,
     content: Content,
 }
 
@@ -27,15 +53,26 @@ enum Content {
 pub fn panel(state: State) -> impl IntoElement {
     let layout = signal(DiffLayout::Split);
     let loaded = resource(
-        move || Some((state.client.get()?, state.folder.get()?, state.current()?)),
-        |(client, folder, change), _| async move {
-            let (change, diff, stats) = in_background(move |cancel| {
-                let diff = client.diff(&folder, &change, cancel)?;
+        move || {
+            Some((
+                state.client.get()?,
+                state.folder.get()?,
+                Subject::of(state)?,
+            ))
+        },
+        |(client, folder, subject), _| async move {
+            let (subject, diff, stats) = in_background(move |cancel| {
+                let diff = match &subject {
+                    Subject::Local(change) => client.diff(&folder, change, cancel)?,
+                    Subject::Incoming(item, revision) => {
+                        client.incoming_diff(&folder, item, *revision, cancel)?
+                    }
+                };
                 let stats = match &diff {
                     Diff::Text { old, new } => DiffView::stats(old.clone(), new.clone(), None),
                     _ => DiffStats::default(),
                 };
-                Ok((change, diff, stats))
+                Ok::<_, SvnError>((subject, diff, stats))
             })
             .await?;
             let content = match diff {
@@ -50,11 +87,11 @@ pub fn panel(state: State) -> impl IntoElement {
                 Diff::Properties(text) => Content::Properties(text.into()),
                 Diff::Notice(text) => Content::Notice(text.into()),
             };
-            Ok::<_, SvnError>(Loaded { change, content })
+            Ok::<_, SvnError>(Loaded { subject, content })
         },
     );
 
-    let any = computed(move || state.snapshot.get().is_some_and(|s| !s.changes.is_empty()));
+    let any = computed(move || Subject::of(state).is_some());
     when(any, move || {
         view()
             .flex_1()
@@ -63,14 +100,14 @@ pub fn panel(state: State) -> impl IntoElement {
                 if let Some(error) = loaded.error() {
                     return message(error.to_string());
                 }
-                let Some(Loaded { change, content }) = loaded.get() else {
+                let Some(Loaded { subject, content }) = loaded.get() else {
                     return message("Loading…");
                 };
                 match content {
                     Content::Text { old, new, .. } => diff_view()
                         .old_value(old)
                         .new_value(new)
-                        .language(change.file_name().to_owned())
+                        .language(subject.change().file_name().to_owned())
                         .layout(layout)
                         .classes(palette::diff())
                         .flex_1()
@@ -80,14 +117,18 @@ pub fn panel(state: State) -> impl IntoElement {
                 }
             }))
     })
-    .otherwise(|| {
-        centered()
-            .child(
-                text("Everything is up to date")
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(caption("This working copy has no local changes."))
+    .otherwise(move || {
+        dynamic(move || match state.tab.get() {
+            Tab::Changes => centered()
+                .child(
+                    text("No local changes")
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(caption("This working copy is as it came from the server."))
+                .into_element(),
+            Tab::Incoming => incoming::nothing(state),
+        })
     })
 }
 
@@ -117,17 +158,24 @@ fn header(
         Content::Text { stats, .. } if loaded.error().is_none() => Some(stats),
         _ => None,
     });
-    let change = computed(move || match loaded.error() {
+    let subject = move || match loaded.error() {
         // The last loaded diff is of another change.
-        Some(_) => state.current(),
-        None => loaded.get().map(|l| l.change),
-    });
-    let path = move || change.get().map_or_else(String::new, |c| c.path);
+        Some(_) => Subject::of(state),
+        None => loaded.get().map(|l| l.subject),
+    };
+    let path = move || subject().map_or_else(String::new, |s| s.change().path.clone());
     let detail = move || {
-        let Some(change) = change.get() else {
+        let Some(subject) = subject() else {
             return String::new();
         };
+        let change = subject.change();
         let mut detail = change.kind.label().to_owned();
+        if let Subject::Incoming(item, revision) = &subject {
+            detail = format!("{detail} on the server, up to r{revision}");
+            if let Some((note, _)) = state.meeting(item) {
+                detail = format!("{detail}  ·  {note}");
+            }
+        }
         if change.copied {
             detail.push_str(", copied with history");
         }
@@ -169,13 +217,7 @@ fn header(
                     .child(count(added, palette::added()))
                     .child(count(deleted, palette::deleted()))
                     .child(
-                        view()
-                            .flex_row()
-                            .p(px(2.0))
-                            .rounded(px(7.0))
-                            .bg(palette::panel())
-                            .border_1()
-                            .border_color(palette::border())
+                        segments()
                             .child(layout_button("Split", DiffLayout::Split, layout))
                             .child(layout_button("Unified", DiffLayout::Unified, layout)),
                     )
@@ -196,13 +238,9 @@ fn layout_button(
     value: DiffLayout,
     layout: Signal<DiffLayout>,
 ) -> impl IntoElement {
-    button()
-        .on_press(move || layout.set(value))
-        .selected(move || layout.get() == value)
-        .px(px(10.0))
-        .py(px(4.0))
-        .rounded(px(5.0))
-        .hover(|s| s.bg(palette::hover()))
-        .selected_style(|s| s.bg(palette::selected()))
-        .child(text(label).text_xs().font_weight(FontWeight::MEDIUM))
+    segment(
+        label,
+        move || layout.get() == value,
+        move || layout.set(value),
+    )
 }

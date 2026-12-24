@@ -114,7 +114,7 @@ impl Commit {
 impl State {
     fn can_commit(self, summary: &Summary) -> bool {
         summary.ticked > 0
-            && !self.commit.running()
+            && !self.busy()
             && self.commit.message.with(|m| !m.trim().is_empty())
             && self
                 .snapshot
@@ -189,6 +189,7 @@ impl State {
             }
         }
         self.snapshot.refetch();
+        self.ask_again();
     }
 }
 
@@ -453,7 +454,7 @@ fn failure(title: SharedString, detail: String) -> impl IntoElement {
 }
 
 /// Subversion's own words, which can be long.
-fn words(content: String) -> impl IntoElement {
+pub fn words(content: String) -> impl IntoElement {
     scroll().max_h(px(96.0)).child(
         text(content)
             .selectable(true)
@@ -462,6 +463,6 @@ fn words(content: String) -> impl IntoElement {
     )
 }
 
-fn note(content: impl Fn() -> String + 'static, color: AdaptiveColor) -> Text {
+pub fn note(content: impl Fn() -> String + 'static, color: AdaptiveColor) -> Text {
     text(content).text_xs().text_color(color)
 }

@@ -3,11 +3,12 @@
 mod changes;
 mod commit;
 mod diff;
+mod incoming;
 mod palette;
 
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
-use nsh_base::{button, h_resizable, resizable_panel, title_bar};
+use nsh_base::{ButtonElement, button, h_resizable, resizable_panel, title_bar};
 use nsh_core::{
     desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},
     element::{
@@ -24,6 +25,7 @@ use crate::{
 };
 
 use commit::Commit;
+use incoming::Update;
 
 type Client = Arc<dyn SvnBackend>;
 
@@ -32,6 +34,13 @@ type Client = Arc<dyn SvnBackend>;
 struct Snapshot {
     working_copy: Rc<WorkingCopy>,
     changes: Rc<Vec<Change>>,
+}
+
+/// What the list at the left holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Changes,
+    Incoming,
 }
 
 /// The screen's state. Every part is a handle, so it is copied into closures.
@@ -46,11 +55,14 @@ struct State {
     picked: Signal<Option<String>>,
     filter: Signal<String>,
     commit: Commit,
+    tab: Signal<Tab>,
+    update: Update,
+    loaded: incoming::Loaded,
     window: Stored<WindowRef>,
 }
 
 impl State {
-    fn new(commit: Commit, window: WindowRef) -> State {
+    fn new(commit: Commit, update: Update, window: WindowRef) -> State {
         let client = resource(
             || Some(()),
             |(), _| in_background(|_| Ok(Arc::new(SvnCli::discover()?) as Client)),
@@ -86,6 +98,9 @@ impl State {
             picked: signal(None),
             filter: signal(String::new()),
             commit,
+            tab: signal(Tab::Changes),
+            update,
+            loaded: update.load(client, folder),
             window: stored(window),
         }
     }
@@ -95,6 +110,11 @@ impl State {
     fn is_current(self, snapshot: &Snapshot) -> bool {
         self.folder
             .with(|f| f.as_ref() == Some(&snapshot.working_copy.path))
+    }
+
+    /// Whether something runs that changes the working copy.
+    fn busy(self) -> bool {
+        self.commit.running() || self.update.running()
     }
 
     /// The change whose diff shows.
@@ -113,6 +133,7 @@ impl State {
             self.client.refetch();
         } else {
             self.snapshot.refetch();
+            self.ask_again();
         }
     }
 
@@ -127,6 +148,8 @@ impl State {
                             self.picked.set(None);
                             self.filter.set(String::new());
                             self.commit.folder_changed();
+                            self.tab.set(Tab::Changes);
+                            self.update.folder_changed();
                             self.folder.set(Some(folder));
                         });
                     }
@@ -139,14 +162,14 @@ impl State {
 }
 
 /// Runs `work` off the UI thread. Dropping the future ends the `svn` process.
-async fn in_background<T: Send + 'static>(
-    work: impl FnOnce(&Cancel) -> Result<T, SvnError> + Send + 'static,
-) -> Result<T, SvnError> {
+async fn in_background<T: Send + 'static, E: From<SvnError> + Send + 'static>(
+    work: impl FnOnce(&Cancel) -> Result<T, E> + Send + 'static,
+) -> Result<T, E> {
     let cancel = Cancel::default();
     let _guard = CancelOnDrop(cancel.clone());
     blocking(move || work(&cancel))
         .await
-        .unwrap_or_else(|e| Err(SvnError::Io(e.to_string())))
+        .unwrap_or_else(|e| Err(SvnError::Io(e.to_string()).into()))
 }
 
 /// What fills the window under the title bar.
@@ -168,20 +191,25 @@ pub fn App() -> impl IntoElement {
     attributes.title_bar = Some(bar);
     attributes.min_size = Some(Some(size(px(720.0), px(420.0))));
     let commit = Commit::new();
+    let update = Update::new();
     app_window()
         .id("main")
         .title("Selene".to_owned())
         .attributes(attributes)
-        // A commit has to end before the window goes, or nobody sees how it went.
+        // A commit or an update has to end before the window goes, or nobody sees how
+        // it went.
         .attributes(move || {
             let mut attributes = WindowAttributes::default();
-            attributes.close_on_press = Some(!commit.running());
+            attributes.close_on_press = Some(!commit.running() && !update.running());
             attributes
         })
         .content(move || {
             let window = current_window();
-            window.on_close_press(move |_| commit.close_pressed());
-            let state = State::new(commit, window);
+            window.on_close_press(move |_| {
+                commit.close_pressed();
+                update.close_pressed();
+            });
+            let state = State::new(commit, update, window);
             let page = computed(move || {
                 if let Some(error) = state.client.error() {
                     Page::Problem(error.to_string())
@@ -285,9 +313,103 @@ fn workspace(state: State) -> impl IntoElement {
                 .size(px(320.0))
                 .size_range(px(220.0)..px(560.0))
                 .bg(palette::panel())
-                .child(changes::panel(state)),
+                .child(tabs(state))
+                .child(dynamic(move || match state.tab.get() {
+                    Tab::Changes => changes::panel(state).into_element(),
+                    Tab::Incoming => incoming::panel(state).into_element(),
+                })),
         )
         .child(resizable_panel().child(diff::panel(state)))
+}
+
+fn tabs(state: State) -> impl IntoElement {
+    let changes = move || {
+        let count = state.snapshot.with(|s| s.map_or(0, |s| s.changes.len()));
+        format!("Changes {count}")
+    };
+    let incoming = move || match state.incoming() {
+        Some(incoming) => format!("Incoming {}", incoming.items.len()),
+        None => "Incoming".to_owned(),
+    };
+    let is = move |tab| move || state.tab.get() == tab;
+    segments()
+        .h(px(32.0))
+        .mt_3()
+        .mx_3()
+        .child(
+            segment(changes, is(Tab::Changes), move || {
+                state.tab.set(Tab::Changes);
+            })
+            .flex_1()
+            .test_id("tab-changes"),
+        )
+        .child(
+            segment(incoming, is(Tab::Incoming), move || state.open_incoming())
+                .flex_1()
+                .test_id("tab-incoming"),
+        )
+}
+
+/// The frame around [`segment`]s, of which one is chosen.
+fn segments() -> View {
+    view()
+        .flex_row()
+        .p(px(2.0))
+        .rounded(px(7.0))
+        .bg(palette::panel())
+        .border_1()
+        .border_color(palette::border())
+}
+
+fn segment(
+    label: impl IntoReactive<SharedString>,
+    selected: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    button()
+        .on_press(on_press)
+        .selected(selected)
+        .items_center()
+        .justify_center()
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded(px(5.0))
+        .hover(|s| s.bg(palette::hover()))
+        .selected_style(|s| s.bg(palette::selected()))
+        .child(text(label).text_xs().font_weight(FontWeight::MEDIUM))
+}
+
+/// A button for a panel. Only the main one is filled.
+fn action(
+    label: impl IntoReactive<SharedString>,
+    main: bool,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    let (fill, color) = if main {
+        (palette::accent(), palette::on_accent())
+    } else {
+        (palette::background(), palette::foreground())
+    };
+    button()
+        .on_press(on_press)
+        .items_center()
+        .justify_center()
+        .px_4()
+        .py_2()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(if main { fill } else { palette::border() })
+        .bg(fill)
+        .hover(|s| s.opacity(0.9))
+        .active(|s| s.opacity(0.75))
+        .disabled_style(|s| s.opacity(0.45))
+        .child(
+            text(label)
+                .text_sm()
+                .number_of_lines(1)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color),
+        )
 }
 
 fn welcome(state: State) -> impl IntoElement {
@@ -350,8 +472,8 @@ fn quiet_button(
 ) -> impl IntoElement {
     button()
         .on_press(on_press)
-        // The list must stay what is being committed.
-        .disabled(move || state.commit.running())
+        // The list must stay what is being committed or updated.
+        .disabled(move || state.busy())
         .disabled_style(|s| s.opacity(0.45))
         .px_3()
         .py(px(6.0))

@@ -5,6 +5,7 @@ mod common;
 use std::{fs, path::Path, time::Duration};
 
 use common::Fixture;
+use common::server::{Relay, Server};
 use nsh_core::{
     geometry::{px, size},
     platform::Os,
@@ -346,4 +347,176 @@ fn the_window_waits_for_a_commit() {
     .unwrap();
     assert_eq!(app.window_ids().unwrap(), Vec::<String>::new());
     assert_eq!(fixture.youngest(), 2);
+}
+
+/// A clean working copy at revision 1, behind a server at revision 2.
+fn behind() -> Fixture {
+    let fixture = Fixture::empty();
+    for folder in ["src", "lib"] {
+        fs::create_dir(fixture.wc.join(folder)).unwrap();
+        fixture.write(&format!("{folder}/a.txt"), "one\ntwo\n");
+    }
+    fixture.commit_all();
+    let other = fixture.other();
+    fs::write(other.join("src/a.txt"), "one\nthree\nfour\n").unwrap();
+    fs::write(other.join("lib/a.txt"), "theirs\n").unwrap();
+    fs::write(other.join("lib/new.txt"), "new\n").unwrap();
+    fixture.commit_other();
+    fixture
+}
+
+fn open_incoming(app: &mut Headless, fixture: &Fixture, count: &str) {
+    open(app, &fixture.wc);
+    wait(app, "id:tab-incoming");
+    app.press("id:tab-incoming").unwrap();
+    wait(app, count);
+}
+
+#[test]
+fn an_update_is_previewed_first() {
+    let fixture = behind();
+    let mut app = start();
+    open(&mut app, &fixture.wc);
+    app.wait_for("^/  ·  r1").unwrap();
+    // The server is only asked when the user wants to know.
+    app.wait_for("Incoming").unwrap();
+
+    app.press("id:tab-incoming").unwrap();
+    wait(&mut app, "Incoming 3");
+    app.wait_for("3 incoming changes up to r2").unwrap();
+    app.press("label:Incoming src/a.txt, Modified").unwrap();
+    app.wait_for("+2").unwrap();
+    app.wait_for("−1").unwrap();
+    app.wait_for("Modified on the server, up to r2").unwrap();
+    // Nothing has changed here yet.
+    assert_eq!(fixture.read("src/a.txt"), "one\ntwo\n");
+
+    app.press("Update to r2").unwrap();
+    wait(&mut app, "Updated to revision 2");
+    wait(&mut app, "Nothing new on the server");
+    app.wait_for("^/  ·  r2").unwrap();
+    app.wait_for("Incoming 0").unwrap();
+    assert!(!app.screen().enabled("id:update").unwrap());
+    assert_eq!(fixture.read("src/a.txt"), "one\nthree\nfour\n");
+    assert_eq!(fixture.read("lib/new.txt"), "new\n");
+}
+
+#[test]
+fn one_folder_can_be_updated_alone() {
+    let fixture = behind();
+    let mut app = start();
+    open_incoming(&mut app, &fixture, "Incoming 3");
+    app.press("id:scope").unwrap();
+    app.press("lib").unwrap();
+    app.wait_for("2 incoming changes up to r2").unwrap();
+    app.press("Update lib to r2").unwrap();
+    wait(&mut app, "Updated to revision 2");
+    wait(&mut app, "Incoming 1");
+    app.wait_for("lib has everything. Other folders may not.")
+        .unwrap();
+    assert_eq!(fixture.read("lib/a.txt"), "theirs\n");
+    assert_eq!(fixture.read("src/a.txt"), "one\ntwo\n");
+}
+
+#[test]
+fn a_conflict_is_announced_and_then_shown() {
+    let fixture = behind();
+    fixture.write("src/a.txt", "one\nmine\n");
+    let mut app = start();
+    open_incoming(&mut app, &fixture, "Incoming 3");
+    wait(&mut app, "Will conflict");
+    app.wait_for("label:Incoming src/a.txt, Modified, Will conflict")
+        .unwrap();
+    app.press("id:update").unwrap();
+    wait(&mut app, "There is 1 conflict, marked in Changes.");
+    app.wait_for("Show conflicts").unwrap();
+    app.press("Show conflicts").unwrap();
+    app.wait_for("label:src/a.txt, Conflicted").unwrap();
+    assert_eq!(fixture.read("src/a.txt.mine"), "one\nmine\n");
+}
+
+#[test]
+fn an_update_can_be_stopped_and_goes_on_later() {
+    let fixture = Fixture::empty();
+    fixture.commit_many(40);
+    let server = Server::start(&fixture.repository());
+    let relay = Relay::to(&server);
+    fixture.svn(&["relocate", &format!("svn://127.0.0.1:{}/", relay.port)]);
+    let mut app = start();
+    open_incoming(&mut app, &fixture, "Incoming 861");
+    relay.hold();
+    app.press("id:update").unwrap();
+    wait(&mut app, "id:stop");
+    assert!(!app.screen().enabled("Refresh").unwrap());
+    app.wait_until("some progress", Duration::from_secs(20), |s| {
+        s.texts().iter().any(|t| t.ends_with(" of 861"))
+    })
+    .unwrap();
+    app.press("id:stop").unwrap();
+    relay.release();
+    wait(
+        &mut app,
+        "Stopped. What had already arrived stays, and the working copy is in order. Update again to get the rest.",
+    );
+    app.wait_until("asking again", Duration::from_secs(20), |s| {
+        s.enabled("id:update").unwrap_or(false)
+    })
+    .unwrap();
+    app.press("id:update").unwrap();
+    wait(&mut app, "Nothing new on the server");
+    assert_eq!(fixture.svn(&["status"]), "");
+}
+
+#[test]
+fn the_window_waits_for_an_update() {
+    let fixture = Fixture::empty();
+    fixture.commit_many(40);
+    let server = Server::start(&fixture.repository());
+    let relay = Relay::to(&server);
+    fixture.svn(&["relocate", &format!("svn://127.0.0.1:{}/", relay.port)]);
+    let mut app = start();
+    open_incoming(&mut app, &fixture, "Incoming 861");
+    relay.hold();
+    app.press("id:update").unwrap();
+    wait(&mut app, "id:stop");
+    app.press_window_close("main").unwrap();
+    app.wait_for("Selene closes when the update is done.")
+        .unwrap();
+    relay.release();
+    app.wait_until("closing", Duration::from_secs(20), |s| {
+        !s.shows("Selene closes when the update is done.")
+    })
+    .unwrap();
+    assert_eq!(app.window_ids().unwrap(), Vec::<String>::new());
+    assert!(fixture.wc.join("many39/19.txt").exists());
+}
+
+#[test]
+fn a_server_that_does_not_answer_can_be_asked_again() {
+    let fixture = behind();
+    let away = fixture.repository().with_file_name("away");
+    fs::rename(fixture.repository(), &away).unwrap();
+    let mut app = start();
+    open_incoming(&mut app, &fixture, "Selene can't show what is new");
+    // The local changes don't need the server.
+    app.press("id:tab-changes").unwrap();
+    app.wait_for("0 changes").unwrap();
+    fs::rename(&away, fixture.repository()).unwrap();
+    app.press("id:tab-incoming").unwrap();
+    wait(&mut app, "Incoming 3");
+}
+
+#[test]
+fn a_preview_that_got_old_is_read_again() {
+    let fixture = behind();
+    let mut app = start();
+    open_incoming(&mut app, &fixture, "Incoming 3");
+    fixture.svn(&["update", "src"]);
+    app.press("id:update").unwrap();
+    wait(
+        &mut app,
+        "The working copy changed since this list was read, so nothing was updated. Check the new list, then update again.",
+    );
+    wait(&mut app, "Incoming 2");
+    assert_eq!(fixture.read("lib/a.txt"), "one\ntwo\n");
 }
