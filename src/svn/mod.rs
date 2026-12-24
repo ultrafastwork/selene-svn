@@ -4,6 +4,7 @@
 mod cancel;
 mod cli;
 mod commit;
+mod conflict;
 mod decode;
 mod names;
 mod old_texts;
@@ -20,6 +21,10 @@ use std::{
 pub use cancel::{Cancel, CancelOnDrop};
 pub use cli::{MIN_VERSION, SvnCli};
 pub use commit::{CommitError, CommitProblem, CommitProgress, Committed};
+pub use conflict::{
+    Choice, Conflict, Merged, Part, Resolution, ResolveError, ResolveProblem, Shape, Side,
+    has_markers,
+};
 pub use plan::{Plan, find, is_in};
 pub use update::{
     Incoming, IncomingItem, Meets, UpdateError, UpdateProblem, UpdateProgress, Updated,
@@ -76,6 +81,21 @@ pub trait SvnBackend: Send + Sync {
         cancel: &Cancel,
         progress: &dyn Fn(UpdateProgress),
     ) -> Result<Updated, UpdateError>;
+    /// Reads the conflict of the item at `path`, a path from `root`.
+    fn conflict(&self, root: &Path, path: &str, cancel: &Cancel) -> Result<Conflict, SvnError>;
+    /// Puts the result in the file and marks `conflict` as resolved, unless anything
+    /// changed since it was read. The versions from before go to a new folder in
+    /// `kept`, which it returns.
+    ///
+    /// It takes no [`Cancel`]: ending `svn` halfway can end the conflict by itself.
+    fn resolve(
+        &self,
+        root: &Path,
+        path: &str,
+        conflict: &Conflict,
+        resolution: &Resolution,
+        kept: &Path,
+    ) -> Result<PathBuf, ResolveError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -118,6 +138,8 @@ pub enum ChangeKind {
     Deleted,
     Replaced,
     Conflicted,
+    /// One of the files Subversion puts beside a conflict until it is resolved.
+    BesideConflict,
     Unversioned,
     Missing,
     Obstructed,
@@ -137,7 +159,7 @@ impl ChangeKind {
             ChangeKind::Deleted => "D",
             ChangeKind::Replaced => "R",
             ChangeKind::Conflicted => "C",
-            ChangeKind::Unversioned => "?",
+            ChangeKind::Unversioned | ChangeKind::BesideConflict => "?",
             ChangeKind::Missing | ChangeKind::Incomplete => "!",
             ChangeKind::Obstructed => "~",
             ChangeKind::Properties => "P",
@@ -151,6 +173,7 @@ impl ChangeKind {
             ChangeKind::Deleted => "Deleted",
             ChangeKind::Replaced => "Replaced",
             ChangeKind::Conflicted => "Conflicted",
+            ChangeKind::BesideConflict => "Part of a conflict",
             ChangeKind::Unversioned => "Unversioned",
             ChangeKind::Missing => "Missing",
             ChangeKind::Obstructed => "Obstructed",
@@ -162,7 +185,10 @@ impl ChangeKind {
     pub fn can_commit(self) -> bool {
         !matches!(
             self,
-            ChangeKind::Conflicted | ChangeKind::Obstructed | ChangeKind::Incomplete
+            ChangeKind::Conflicted
+                | ChangeKind::BesideConflict
+                | ChangeKind::Obstructed
+                | ChangeKind::Incomplete
         )
     }
 }

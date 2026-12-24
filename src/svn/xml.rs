@@ -7,11 +7,11 @@ use std::{
 
 use quick_xml::{
     XmlVersion,
-    events::{BytesStart, Event},
+    events::{BytesRef, BytesStart, Event},
     reader::Reader,
 };
 
-use super::{Change, ChangeKind, SvnError, WorkingCopy};
+use super::{Change, ChangeKind, SvnError, WorkingCopy, conflict::Recorded};
 
 fn bad(error: impl std::fmt::Display) -> SvnError {
     SvnError::BadOutput(error.to_string())
@@ -162,6 +162,86 @@ fn relative(path: &str, root: &Path) -> String {
     }
 }
 
+fn resolve_entity(entity: &BytesRef<'_>, text: &mut String) -> Result<(), SvnError> {
+    if let Some(c) = entity.resolve_char_ref().map_err(bad)? {
+        text.push(c);
+    } else {
+        let value = quick_xml::escape::resolve_predefined_entity(entity)
+            .ok_or_else(|| bad(format!("unknown entity {}", &**entity)))?;
+        text.push_str(value);
+    }
+    Ok(())
+}
+
+/// Reads what `svn info --xml` of one path says about its conflicts. It can name the
+/// same one twice.
+pub fn conflict(input: impl BufRead) -> Result<Recorded, SvnError> {
+    let mut reader = Reader::from_reader(input);
+    let mut buffer = Vec::new();
+    let mut found = Recorded::default();
+    let mut text = String::new();
+    loop {
+        match reader.read_event_into(&mut buffer).map_err(bad)? {
+            Event::Start(tag) | Event::Empty(tag) => {
+                text.clear();
+                match tag.name().as_ref() {
+                    "conflict" => match attribute(&tag, "type")?.as_deref() {
+                        Some("property") => found.property = true,
+                        _ => found.text = true,
+                    },
+                    "tree-conflict" => {
+                        let action = attribute(&tag, "action")?.unwrap_or_default();
+                        let reason = attribute(&tag, "reason")?.unwrap_or_default();
+                        found.tree = Some(story(&reason, &action));
+                    }
+                    "version" if attribute(&tag, "side")?.as_deref() == Some("source-right") => {
+                        found.revision = attribute(&tag, "revision")?.and_then(|r| r.parse().ok());
+                    }
+                    _ => {}
+                }
+            }
+            Event::Text(part) => text.push_str(&part),
+            Event::GeneralRef(entity) => resolve_entity(&entity, &mut text)?,
+            Event::End(tag) => {
+                let path = || Some(PathBuf::from(&text));
+                match tag.name().as_ref() {
+                    "prev-base-file" => found.base = path(),
+                    "prev-wc-file" => found.mine = path(),
+                    "cur-base-file" => found.theirs = path(),
+                    _ => {}
+                }
+            }
+            Event::Eof => return Ok(found),
+            _ => {}
+        }
+        buffer.clear();
+    }
+}
+
+/// What two people did to one item, in words.
+fn story(reason: &str, action: &str) -> String {
+    let here = match reason {
+        "edit" => "You changed this",
+        "delete" => "You deleted this",
+        "missing" => "This is missing here",
+        "obstructed" => "Something else is in the place of this",
+        "unversioned" => "An unversioned item is in the place of this",
+        "add" => "You added this",
+        "replace" => "You replaced this",
+        "moved-away" => "You moved this away",
+        "moved-here" => "You moved something here",
+        _ => "This was changed here",
+    };
+    let there = match action {
+        "edit" => "someone else changed it",
+        "delete" => "someone else deleted or moved it",
+        "add" => "someone else added one with the same name",
+        "replace" => "someone else replaced it",
+        _ => "someone else changed it too",
+    };
+    format!("{here}, and {there}.")
+}
+
 /// Reads `svn info --xml` of one path.
 pub fn info(input: impl BufRead, path: &Path) -> Result<WorkingCopy, SvnError> {
     let mut reader = Reader::from_reader(input);
@@ -181,15 +261,8 @@ pub fn info(input: impl BufRead, path: &Path) -> Result<WorkingCopy, SvnError> {
             }
             Event::Text(part) => text.push_str(&part),
             // Entities such as `&amp;` arrive as events of their own.
-            Event::GeneralRef(entity) => {
-                if let Some(c) = entity.resolve_char_ref().map_err(bad)? {
-                    text.push(c);
-                } else {
-                    let value = quick_xml::escape::resolve_predefined_entity(&entity)
-                        .ok_or_else(|| bad(format!("unknown entity {}", &*entity)))?;
-                    text.push_str(value);
-                }
-            }
+            Event::GeneralRef(entity) => resolve_entity(&entity, &mut text)?,
+
             Event::End(tag) => match tag.name().as_ref() {
                 "url" => found.url = std::mem::take(&mut text),
                 "relative-url" => found.relative_url = std::mem::take(&mut text),

@@ -305,11 +305,10 @@ fn a_conflict_cannot_be_ticked() {
     open(&mut app, &fixture.wc);
     app.wait_for("label:src/main.rs, Conflicted").unwrap();
     assert!(!app.screen().enabled("label:Commit src/main.rs").unwrap());
-    // Selecting everything leaves it out: 7 other changes, and the 3 files
-    // Subversion puts beside a conflict.
+    // Selecting everything leaves it out, and the 3 files Subversion puts beside it.
     app.wait_for("11 changes").unwrap();
     app.press("id:select-all").unwrap();
-    app.wait_for("10 selected").unwrap();
+    app.wait_for("7 selected").unwrap();
 }
 #[test]
 fn what_subversion_needs_is_named() {

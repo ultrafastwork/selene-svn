@@ -11,9 +11,10 @@ use std::{
 };
 
 use super::{
-    Cancel, Change, ChangeKind, CommitError, CommitProgress, Committed, Diff, Incoming,
-    IncomingItem, SvnBackend, SvnError, UpdateError, UpdateProgress, Updated, Version, WorkingCopy,
-    commit, decode, names, old_texts::OldTexts, stamp::Stamp, update, xml,
+    Cancel, Change, ChangeKind, CommitError, CommitProgress, Committed, Conflict, Diff, Incoming,
+    IncomingItem, Resolution, ResolveError, SvnBackend, SvnError, UpdateError, UpdateProgress,
+    Updated, Version, WorkingCopy, commit, conflict, decode, names, old_texts::OldTexts,
+    stamp::Stamp, update, xml,
 };
 
 /// The oldest client Selene runs: the first without CVE-2024-45720 (argument
@@ -21,7 +22,7 @@ use super::{
 pub const MIN_VERSION: Version = Version(1, 14, 5);
 
 /// Files over this size are not compared.
-const MAX_FILE: u64 = 8 * 1024 * 1024;
+pub(super) const MAX_FILE: u64 = 8 * 1024 * 1024;
 
 const PROGRAM: &str = if cfg!(windows) { "svn.exe" } else { "svn" };
 
@@ -284,9 +285,11 @@ impl SvnBackend for SvnCli {
     fn status(&self, root: &Path, cancel: &Cancel) -> Result<Vec<Change>, SvnError> {
         // In the folder, so the paths come back from there, however it is spelled.
         let args = ["status", "--xml", "--non-interactive", "."];
-        self.run_in(Some(root), args, cancel, |out| {
+        let mut changes = self.run_in(Some(root), args, cancel, |out| {
             xml::status(BufReader::with_capacity(64 * 1024, out), root)
-        })
+        })?;
+        conflict::mark_beside(&mut changes);
+        Ok(changes)
     }
 
     fn diff(&self, root: &Path, change: &Change, cancel: &Cancel) -> Result<Diff, SvnError> {
@@ -298,7 +301,7 @@ impl SvnBackend for SvnCli {
             return Ok(Diff::Notice(format!("{} folder", change.kind.label())));
         }
         let has_base = match change.kind {
-            ChangeKind::Unversioned => false,
+            ChangeKind::Unversioned | ChangeKind::BesideConflict => false,
             ChangeKind::Added => change.copied,
             _ => true,
         };
@@ -356,6 +359,21 @@ impl SvnBackend for SvnCli {
         progress: &dyn Fn(UpdateProgress),
     ) -> Result<Updated, UpdateError> {
         update::update(self, root, folder, incoming, cancel, progress)
+    }
+
+    fn conflict(&self, root: &Path, path: &str, cancel: &Cancel) -> Result<Conflict, SvnError> {
+        conflict::read(self, root, path, cancel)
+    }
+
+    fn resolve(
+        &self,
+        root: &Path,
+        path: &str,
+        conflict: &Conflict,
+        resolution: &Resolution,
+        kept: &Path,
+    ) -> Result<PathBuf, ResolveError> {
+        conflict::resolve(self, root, path, conflict, resolution, kept)
     }
 }
 

@@ -61,7 +61,10 @@ pub fn change(kind: ChangeKind) -> AdaptiveColor {
         ChangeKind::Deleted | ChangeKind::Missing | ChangeKind::Conflicted => deleted(),
         ChangeKind::Modified | ChangeKind::Replaced => AdaptiveColor::rgb(0x9a5b00, 0xf0b562),
         ChangeKind::Properties => accent(),
-        ChangeKind::Unversioned | ChangeKind::Obstructed | ChangeKind::Incomplete => muted(),
+        ChangeKind::Unversioned
+        | ChangeKind::BesideConflict
+        | ChangeKind::Obstructed
+        | ChangeKind::Incomplete => muted(),
     }
 }
 
