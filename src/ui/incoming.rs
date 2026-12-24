@@ -252,7 +252,7 @@ impl State {
                     self.snapshot.refetch();
                     self.ask_again();
                 });
-                if closing && fine {
+                if closing && fine && untracked(|| self.resolve.unfinished()) == 0 {
                     window.with(|window| window.close());
                 }
             });

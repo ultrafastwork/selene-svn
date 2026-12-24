@@ -163,7 +163,7 @@ impl State {
                     commit.closing.set(false);
                     self.finish_commit(result);
                 });
-                if closing && done {
+                if closing && done && untracked(|| self.resolve.unfinished()) == 0 {
                     window.with(|window| window.close());
                 }
             });

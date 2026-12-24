@@ -3,7 +3,9 @@
 use nsh_base::{DiffLayout, DiffStats, DiffView, diff_view};
 use nsh_core::{EllipsizeMode, prelude::*};
 
-use super::{State, Tab, caption, centered, in_background, incoming, palette, segment, segments};
+use super::{
+    State, Tab, caption, centered, in_background, incoming, palette, resolve, segment, segments,
+};
 use crate::svn::{Change, ChangeKind, Diff, IncomingItem, SvnError};
 
 /// What the diff is of.
@@ -30,6 +32,23 @@ impl Subject {
             Subject::Incoming(item, _) => &item.change,
         }
     }
+
+    /// The path, if it is in conflict here.
+    fn conflict(&self) -> Option<&str> {
+        match self {
+            Subject::Local(change) if change.kind == ChangeKind::Conflicted => Some(&change.path),
+            _ => None,
+        }
+    }
+}
+
+/// What fills the panel.
+#[derive(Clone, PartialEq)]
+enum Page {
+    Nothing,
+    Diff,
+    /// The path of an item in conflict.
+    Conflict(String),
 }
 
 /// A loaded diff, with its subject so the two always match.
@@ -54,11 +73,8 @@ pub fn panel(state: State) -> impl IntoElement {
     let layout = signal(DiffLayout::Split);
     let loaded = resource(
         move || {
-            Some((
-                state.client.get()?,
-                state.folder.get()?,
-                Subject::of(state)?,
-            ))
+            let subject = Subject::of(state).filter(|s| s.conflict().is_none())?;
+            Some((state.client.get()?, state.folder.get()?, subject))
         },
         |(client, folder, subject), _| async move {
             let (subject, diff, stats) = in_background(move |cancel| {
@@ -91,8 +107,14 @@ pub fn panel(state: State) -> impl IntoElement {
         },
     );
 
-    let any = computed(move || Subject::of(state).is_some());
-    when(any, move || {
+    let page = computed(move || match Subject::of(state) {
+        None => Page::Nothing,
+        Some(subject) => match subject.conflict() {
+            Some(path) => Page::Conflict(path.to_owned()),
+            None => Page::Diff,
+        },
+    });
+    let diff = move || {
         view()
             .flex_1()
             .child(header(state, loaded, layout))
@@ -116,8 +138,8 @@ pub fn panel(state: State) -> impl IntoElement {
                     Content::Notice(notice) => message(notice),
                 }
             }))
-    })
-    .otherwise(move || {
+    };
+    let nothing = move || {
         dynamic(move || match state.tab.get() {
             Tab::Changes => centered()
                 .child(
@@ -129,7 +151,15 @@ pub fn panel(state: State) -> impl IntoElement {
                 .into_element(),
             Tab::Incoming => incoming::nothing(state),
         })
-    })
+    };
+    view()
+        .flex_1()
+        .child(resolve::outcome(state))
+        .child(dynamic(move || match page.get() {
+            Page::Nothing => nothing().into_element(),
+            Page::Diff => diff().into_element(),
+            Page::Conflict(path) => resolve::panel(state, path).into_element(),
+        }))
 }
 
 fn message(content: impl Into<SharedString>) -> AnyElement {

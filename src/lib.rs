@@ -1,5 +1,6 @@
 //! Selene, a Subversion client.
 
+mod merge;
 pub mod recent;
 pub mod svn;
 mod ui;

@@ -5,6 +5,7 @@ mod commit;
 mod diff;
 mod incoming;
 mod palette;
+mod resolve;
 
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
@@ -26,6 +27,7 @@ use crate::{
 
 use commit::Commit;
 use incoming::Update;
+use resolve::Resolve;
 
 type Client = Arc<dyn SvnBackend>;
 
@@ -58,11 +60,12 @@ struct State {
     tab: Signal<Tab>,
     update: Update,
     loaded: incoming::Loaded,
+    resolve: Resolve,
     window: Stored<WindowRef>,
 }
 
 impl State {
-    fn new(commit: Commit, update: Update, window: WindowRef) -> State {
+    fn new(commit: Commit, update: Update, resolve: Resolve, window: WindowRef) -> State {
         let client = resource(
             || Some(()),
             |(), _| in_background(|_| Ok(Arc::new(SvnCli::discover()?) as Client)),
@@ -101,6 +104,7 @@ impl State {
             tab: signal(Tab::Changes),
             update,
             loaded: update.load(client, folder),
+            resolve,
             window: stored(window),
         }
     }
@@ -114,7 +118,7 @@ impl State {
 
     /// Whether something runs that changes the working copy.
     fn busy(self) -> bool {
-        self.commit.running() || self.update.running()
+        self.commit.running() || self.update.running() || self.resolve.running()
     }
 
     /// The change whose diff shows.
@@ -138,8 +142,15 @@ impl State {
     }
 
     fn open(self) {
-        let picked = pick_paths(OpenDialog::folders().button_label("Open"));
         spawn(async move {
+            if !self
+                .resolve
+                .may_leave("Open another folder?", "Go on")
+                .await
+            {
+                return;
+            }
+            let picked = pick_paths(OpenDialog::folders().button_label("Open"));
             match picked.await {
                 Ok(Some(paths)) => {
                     if let Some(folder) = paths.into_iter().next() {
@@ -150,6 +161,7 @@ impl State {
                             self.commit.folder_changed();
                             self.tab.set(Tab::Changes);
                             self.update.folder_changed();
+                            self.resolve.folder_changed();
                             self.folder.set(Some(folder));
                         });
                     }
@@ -192,24 +204,33 @@ pub fn App() -> impl IntoElement {
     attributes.min_size = Some(Some(size(px(720.0), px(420.0))));
     let commit = Commit::new();
     let update = Update::new();
+    let resolve = Resolve::new();
     app_window()
         .id("main")
         .title("Selene".to_owned())
         .attributes(attributes)
-        // A commit or an update has to end before the window goes, or nobody sees how
-        // it went.
+        // What changes the working copy has to end before the window goes, or nobody
+        // sees how it went. Choices that would be lost are asked about.
         .attributes(move || {
             let mut attributes = WindowAttributes::default();
-            attributes.close_on_press = Some(!commit.running() && !update.running());
+            attributes.close_on_press = Some(
+                !commit.running()
+                    && !update.running()
+                    && !resolve.running()
+                    && resolve.unfinished() == 0,
+            );
             attributes
         })
         .content(move || {
             let window = current_window();
-            window.on_close_press(move |_| {
-                commit.close_pressed();
-                update.close_pressed();
+            let state = State::new(commit, update, resolve, window);
+            state.window.with(|window| {
+                window.on_close_press(move |_| {
+                    commit.close_pressed();
+                    update.close_pressed();
+                    resolve.close_pressed(state);
+                });
             });
-            let state = State::new(commit, update, window);
             let page = computed(move || {
                 if let Some(error) = state.client.error() {
                     Page::Problem(error.to_string())
