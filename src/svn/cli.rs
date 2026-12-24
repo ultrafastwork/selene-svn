@@ -13,7 +13,7 @@ use std::{
 use super::{
     Cancel, Change, ChangeKind, CommitError, CommitProgress, Committed, Diff, Incoming,
     IncomingItem, SvnBackend, SvnError, UpdateError, UpdateProgress, Updated, Version, WorkingCopy,
-    commit, decode, names, update, xml,
+    commit, decode, names, old_texts::OldTexts, stamp::Stamp, update, xml,
 };
 
 /// The oldest client Selene runs: the first without CVE-2024-45720 (argument
@@ -35,6 +35,7 @@ pub(super) struct Running {
 pub struct SvnCli {
     program: PathBuf,
     version: Version,
+    old_texts: OldTexts,
 }
 
 impl SvnCli {
@@ -68,6 +69,7 @@ impl SvnCli {
         let mut client = SvnCli {
             program,
             version: MIN_VERSION,
+            old_texts: OldTexts::default(),
         };
         let text = client.run(["--version", "--quiet"], &Cancel::default(), |out| {
             let mut text = String::new();
@@ -178,6 +180,11 @@ impl SvnCli {
         path: &str,
         cancel: &Cancel,
     ) -> Result<Vec<u8>, SvnError> {
+        let file = root.join(path);
+        let stamp = Stamp::of(&file).filter(Stamp::is_whole);
+        if let Some(text) = stamp.as_ref().and_then(|s| self.old_texts.get(&file, s)) {
+            return Ok(text.to_vec());
+        }
         let args = [
             OsStr::new("cat"),
             OsStr::new("--non-interactive"),
@@ -185,7 +192,11 @@ impl SvnCli {
             OsStr::new("BASE"),
             &target(root, path),
         ];
-        self.run_in(Some(root), args, cancel, read_limited)
+        let text = self.run_in(Some(root), args, cancel, read_limited)?;
+        if let Some(stamp) = stamp {
+            self.old_texts.keep(file, stamp, &text);
+        }
+        Ok(text)
     }
 
     /// How the properties changed: here, or on the server up to `revision`.

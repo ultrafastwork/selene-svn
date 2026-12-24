@@ -45,4 +45,41 @@ impl Stamp {
             log,
         })
     }
+
+    /// Whether both are of the same working copy.
+    pub fn same_copy(&self, other: &Stamp) -> bool {
+        self.database == other.database
+    }
+
+    /// Whether the database holds every change itself, without a log beside it.
+    pub fn is_whole(&self) -> bool {
+        self.log.is_none()
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn stamp(changes: u8) -> Stamp {
+        Stamp {
+            database: PathBuf::from("wc.db"),
+            modified: SystemTime::UNIX_EPOCH,
+            size: 1,
+            changes: [0, 0, 0, changes],
+            log: None,
+        }
+    }
+
+    #[test]
+    fn a_database_with_a_log_is_not_whole() {
+        let folder = tempfile::tempdir().unwrap();
+        let svn = folder.path().join(".svn");
+        fs::create_dir(&svn).unwrap();
+        fs::write(svn.join("wc.db"), [0; 100]).unwrap();
+        let file = folder.path().join("a.txt");
+        assert!(Stamp::of(&file).unwrap().is_whole());
+        fs::write(svn.join("wc.db-wal"), "log").unwrap();
+        assert!(!Stamp::of(&file).unwrap().is_whole());
+    }
 }

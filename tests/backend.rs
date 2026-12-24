@@ -73,6 +73,51 @@ fn reads_every_kind_of_change() {
 }
 
 #[test]
+fn a_diff_never_shows_an_outdated_old_text() {
+    let fixture = Fixture::new();
+    let (svn, cancel) = (client(), Cancel::default());
+    let change = Change {
+        path: "icon@2x.txt".to_owned(),
+        ..Change::default()
+    };
+    let diff = || svn.diff(&fixture.wc, &change, &cancel).unwrap();
+    assert_eq!(diff(), text("one\n", "two\n"));
+    // The new text is always read again.
+    fixture.write("icon@2x.txt", "three\n");
+    assert_eq!(diff(), text("one\n", "three\n"));
+
+    // Another client commits, updates back, and changes a property that decides how
+    // the text is read. Texts of the same length, at once: nothing else tells.
+    fixture.svn(&["commit", "-m", "three", "icon@2x.txt@"]);
+    assert_eq!(diff(), text("three\n", "three\n"));
+    fixture.svn(&["update", "-r", "1", "icon@2x.txt@"]);
+    assert_eq!(diff(), text("one\n", "one\n"));
+    fixture.svn(&["update", "icon@2x.txt@"]);
+    assert_eq!(diff(), text("three\n", "three\n"));
+    fixture.svn(&["propset", "svn:eol-style", "CRLF", "icon@2x.txt@"]);
+    fixture.svn(&["commit", "-m", "line ends", "icon@2x.txt@"]);
+    assert_eq!(diff(), text("three\r\n", "three\r\n"));
+}
+
+#[test]
+fn an_old_text_belongs_to_its_own_working_copy() {
+    let (one, two) = (Fixture::new(), Fixture::empty());
+    two.write("same.txt", "another\n");
+    two.commit_all();
+    let (svn, cancel) = (client(), Cancel::default());
+    let change = Change {
+        path: "same.txt".to_owned(),
+        ..Change::default()
+    };
+    for _ in 0..2 {
+        for (fixture, old) in [(&one, "same\n"), (&two, "another\n")] {
+            let diff = svn.diff(&fixture.wc, &change, &cancel).unwrap();
+            assert_eq!(diff, text(old, old));
+        }
+    }
+}
+
+#[test]
 fn a_plain_folder_is_not_a_working_copy() {
     let folder = tempfile::tempdir().unwrap();
     assert_eq!(

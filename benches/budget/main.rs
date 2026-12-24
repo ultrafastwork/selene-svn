@@ -28,7 +28,7 @@ mod budget {
         path::Path,
         process::Command,
         thread,
-        time::{Duration, Instant},
+        time::{Duration, Instant, SystemTime},
     };
 
     use selene_svn::svn::{Cancel, SvnBackend, SvnCli};
@@ -250,12 +250,24 @@ mod budget {
         let app = selene(copies, Some(&copies.big()))?;
         app.opened(LIMIT)?;
         // The 1 MB file is the second row, and the short one the first.
-        let mut times = Vec::new();
-        for _ in 0..6 {
-            times.push(app.time(LIMIT, |w| click(w, SECOND_ROW))?);
-            app.time(LIMIT, |w| click(w, FIRST_ROW))?;
+        for (what, first) in [("first time", true), ("again", false)] {
+            let mut times = Vec::new();
+            for _ in 0..11 {
+                if first {
+                    // As if Subversion wrote to it, so Selene has to ask for the text.
+                    fs::File::options()
+                        .write(true)
+                        .open(copies.big().join(".svn").join("wc.db"))?
+                        .set_modified(SystemTime::now())?;
+                }
+                times.push(app.time(LIMIT, |w| click(w, SECOND_ROW))?);
+                app.time(LIMIT, |w| click(w, FIRST_ROW))?;
+            }
+            row(
+                &format!("Selene: diff of a 1 MB file, {what}"),
+                times.split_off(1),
+            );
         }
-        row("Selene: diff of a 1 MB file", times.split_off(1));
         // The short file shows now. Without Refresh, Selene doesn't see a new text.
         let mut times = Vec::new();
         for at in 0..6 {
