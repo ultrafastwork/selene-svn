@@ -44,6 +44,27 @@ cargo test
 
 The tests make real repositories, so they need `svn.exe` and `svnadmin.exe` from the same folder.
 
+GitHub runs them on Windows for every push and pull request, with formatting, clippy and `cargo audit`.
+
+## Benchmarks
+
+```powershell
+cargo bench --bench budget
+```
+
+This measures the [performance budget](ROADMAP.md#performance-budget) on the real app. It makes throwaway working copies of 1,000, 20,000 and 100,000 files in the target folder, opens windows on top of the others, and removes everything at the end. Plug the computer in, and leave it alone while it runs.
+
+Making the working copies takes much longer than measuring. Options go after `--`:
+
+| Option | What it does |
+|---|---|
+| `--keep` | Keeps the working copies, and uses them again in the next run |
+| `small`, `sizes`, `changed` | Runs only that part |
+| `--tortoise` | Measures TortoiseSVN too |
+| `--smart` | Measures SmartSVN too. `SMARTSVN_SETTINGS` must name a copy of a settings folder in which it was set up |
+
+`SELENE_EXE` measures another build of Selene.
+
 ## Dependencies
 
 Dependencies stay on their latest versions and free of known vulnerabilities. Before a release:
@@ -64,8 +85,9 @@ Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default fea
 | `src/svn/commit.rs` | Committing, and its errors in plain words |
 | `src/svn/names.rs` | File names in a form `svn.exe` can read |
 | `src/ui/` | The window, the list of changes, the commit panel and the diff |
-| `src/recent.rs` | The folder to open at the start |
+| `src/recent.rs` | The folder to open at the start, kept in `%APPDATA%\app.selene.svn` |
 | `tests/` | The backend, committing and the UI, all against real working copies |
+| `benches/budget/` | The performance budget, measured on real windows |
 
 ## License
 
