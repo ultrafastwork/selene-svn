@@ -6,6 +6,7 @@ mod cli;
 mod commit;
 mod conflict;
 mod decode;
+mod files;
 mod names;
 mod old_texts;
 mod plan;

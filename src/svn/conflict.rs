@@ -2,23 +2,18 @@
 
 use std::{
     collections::HashSet,
-    fs::{self, File, OpenOptions},
-    hash::{DefaultHasher, Hasher},
-    io::{self, BufReader, Read, Write},
+    fs::File,
+    io::{self, BufReader},
     ops::Range,
     path::{Path, PathBuf},
-    thread,
-    time::{Duration, SystemTime},
 };
 
 use super::{
     Cancel, Change, ChangeKind, SvnCli, SvnError,
     cli::{MAX_FILE, read_limited, target},
+    files::{self, New, Sum, free, put, sum},
     xml,
 };
-
-/// How long the versions from before a resolve are kept.
-const KEPT_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// A conflict as it was read. [`resolve`] refuses when it is no longer like this.
 #[derive(Debug, Clone)]
@@ -141,9 +136,6 @@ pub struct Recorded {
     pub theirs: Option<PathBuf>,
 }
 
-/// The size and hash of a file, or `None` when it isn't there.
-type Sum = Option<(u64, u64)>;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Seen {
     recorded: Recorded,
@@ -161,24 +153,6 @@ impl Seen {
             theirs: beside(&recorded.theirs)?,
             recorded,
         })
-    }
-}
-
-fn sum(path: &Path) -> io::Result<Sum> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let mut file = File::open(path)?;
-    let mut hasher = DefaultHasher::new();
-    let mut buffer = vec![0; 64 * 1024];
-    let mut size = 0;
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            return Ok(Some((size, hasher.finish())));
-        }
-        hasher.write(&buffer[..read]);
-        size += read as u64;
     }
 }
 
@@ -544,6 +518,18 @@ fn text_shape(recorded: &Recorded, file: &Path, seen: &Seen) -> Result<Shape, Sv
     }
 }
 
+/// Copies the file as it is, and mine if there is one, to a new folder in `kept`.
+fn keep(kept: &Path, file: &Path, mine: Option<&Path>) -> io::Result<PathBuf> {
+    let name = |path: &Path| path.file_name().map(|name| name.to_os_string());
+    let folder = files::new_kept(kept, &name(file).unwrap_or_default().to_string_lossy())?;
+    for path in [Some(file), mine].into_iter().flatten() {
+        if let Some(name) = name(path).filter(|_| path.is_file()) {
+            files::copy(path, &folder.join(name))?;
+        }
+    }
+    Ok(folder)
+}
+
 /// Puts the result in the file and marks the conflict as resolved. Returns the folder
 /// in `kept` with the versions from before.
 ///
@@ -612,137 +598,6 @@ pub(super) fn resolve(
         }
     }
     Ok(copies)
-}
-
-enum New {
-    AsItIs,
-    Bytes(Vec<u8>),
-    Copy(PathBuf),
-}
-
-/// Fails when another program has `path` open. Some only look at it for a moment.
-fn free(path: &Path) -> io::Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
-    let mut tries = 0;
-    loop {
-        match options.open(path) {
-            Ok(_) => return Ok(()),
-            Err(error) if tries == 5 => {
-                return Err(io::Error::new(
-                    error.kind(),
-                    format!("{}: {error}", path.display()),
-                ));
-            }
-            Err(_) => tries += 1,
-        }
-        thread::sleep(Duration::from_millis(40));
-    }
-}
-
-/// Copies the file as it is, and mine if there is one, to a new folder in `kept`.
-fn keep(kept: &Path, file: &Path, mine: Option<&Path>) -> io::Result<PathBuf> {
-    forget_old(kept);
-    let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let seconds = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    fs::create_dir_all(kept)?;
-    let folder = (0..)
-        .map(|more| kept.join(format!("{name} {}", seconds + more)))
-        .find_map(|folder| match fs::create_dir(&folder) {
-            Ok(()) => Some(Ok(folder)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => None,
-            Err(error) => Some(Err(error)),
-        })
-        .ok_or(io::ErrorKind::AlreadyExists)??;
-    for path in [Some(file), mine].into_iter().flatten() {
-        let Some(name) = path.file_name().filter(|_| path.is_file()) else {
-            continue;
-        };
-        // Not `fs::copy`, which copies a read-only mark too.
-        let mut copy = File::create(folder.join(name))?;
-        io::copy(&mut File::open(path)?, &mut copy)?;
-        copy.sync_all()?;
-    }
-    Ok(folder)
-}
-
-fn forget_old(kept: &Path) {
-    let old = |entry: &fs::DirEntry| {
-        let modified = entry.metadata().and_then(|m| m.modified()).ok()?;
-        Some(modified.elapsed().ok()? > KEPT_FOR)
-    };
-    for entry in fs::read_dir(kept).into_iter().flatten().flatten() {
-        if old(&entry) == Some(true)
-            && let Err(error) = fs::remove_dir_all(entry.path())
-        {
-            log::warn!("could not remove {}: {error}", entry.path().display());
-        }
-    }
-}
-
-/// Puts `new` in the place of `file` in one step, so it is never half written.
-fn put(file: &Path, new: &New) -> io::Result<()> {
-    let folder = file.parent().ok_or(io::ErrorKind::NotFound)?;
-    let mut temporary = match new {
-        New::AsItIs => return Ok(()),
-        _ => tempfile::NamedTempFile::new_in(folder)?,
-    };
-    match new {
-        New::AsItIs => {}
-        New::Bytes(bytes) => temporary.write_all(bytes)?,
-        New::Copy(from) => {
-            io::copy(&mut File::open(from)?, &mut temporary)?;
-        }
-    }
-    temporary.as_file().sync_all()?;
-    replace(file, temporary.into_temp_path())
-}
-
-#[cfg(windows)]
-fn replace(file: &Path, new: tempfile::TempPath) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
-
-    if !file.exists() {
-        return new.persist(file).map_err(|e| e.error);
-    }
-    let mut permissions = fs::metadata(file)?.permissions();
-    if permissions.readonly() {
-        // `svn resolve` does this as well.
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        fs::set_permissions(file, permissions)?;
-    }
-    let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
-    let (to, from) = (wide(file), wide(&new));
-    // SAFETY: both names end with a NUL, and the null pointers mean no backup and
-    // nothing reserved.
-    let done = unsafe {
-        ReplaceFileW(
-            to.as_ptr(),
-            from.as_ptr(),
-            std::ptr::null(),
-            REPLACEFILE_IGNORE_MERGE_ERRORS,
-            std::ptr::null(),
-            std::ptr::null(),
-        )
-    };
-    if done == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn replace(file: &Path, new: tempfile::TempPath) -> io::Result<()> {
-    new.persist(file).map_err(|e| e.error)
 }
 
 #[cfg(test)]
@@ -876,43 +731,5 @@ mod tests {
             .map(|c| c.path.as_str())
             .collect();
         assert_eq!(found, beside);
-    }
-
-    #[test]
-    fn copies_are_forgotten_after_a_month() {
-        let temp = tempfile::tempdir().unwrap();
-        let (kept, file) = (temp.path().join("kept"), temp.path().join("a.txt"));
-        fs::write(&file, "text").unwrap();
-        let first = keep(&kept, &file, None).unwrap();
-        let second = keep(&kept, &file, None).unwrap();
-        assert_ne!(first, second);
-        assert_eq!(fs::read_to_string(second.join("a.txt")).unwrap(), "text");
-
-        let old = kept.join("old.txt 1");
-        fs::create_dir(&old).unwrap();
-        fs::write(old.join("old.txt"), "old").unwrap();
-        age(&old);
-        forget_old(&kept);
-        assert!(!old.exists() && first.exists() && second.exists());
-    }
-
-    #[cfg(windows)]
-    fn age(folder: &Path) {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        let folder = OpenOptions::new()
-            .write(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(folder)
-            .unwrap();
-        let day = Duration::from_secs(24 * 60 * 60);
-        folder.set_modified(SystemTime::now() - 31 * day).unwrap();
-    }
-
-    #[cfg(not(windows))]
-    fn age(folder: &Path) {
-        let day = Duration::from_secs(24 * 60 * 60);
-        let folder = File::open(folder).unwrap();
-        folder.set_modified(SystemTime::now() - 31 * day).unwrap();
     }
 }
