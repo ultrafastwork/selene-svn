@@ -2,25 +2,36 @@
 
 mod common;
 
-use std::{fs, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
 use common::Fixture;
 use nsh_core::{
     geometry::{px, size},
     platform::Os,
 };
-use nsh_engine::{EngineConfig, Root};
+use nsh_engine::EngineConfig;
 use nsh_testing::Headless;
 
+/// Starts Selene with no settings folder, so it remembers nothing.
 fn start() -> Headless {
-    let mut config = EngineConfig::new(Root::of::<selene_svn::App>());
+    start_with(None)
+}
+
+/// Starts Selene with its settings in `support`, which stands for `%APPDATA%`.
+fn start_in(support: &Path) -> Headless {
+    start_with(Some(support))
+}
+
+fn start_with(support: Option<&Path>) -> Headless {
+    let mut config = EngineConfig::new(selene_svn::root());
+    config.support_dir = support.map(Path::to_path_buf);
     // With real windows, as on the desktop.
     config.environment.os = Os::Windows;
     config.viewport = size(px(1200.0), px(780.0));
     Headless::start(config).unwrap()
 }
 
-fn open(app: &mut Headless, folder: &std::path::Path) {
+fn open(app: &mut Headless, folder: &Path) {
     app.on_pick_paths(vec![folder.to_path_buf()]).unwrap();
     app.press("Open folder").unwrap();
 }
@@ -70,6 +81,30 @@ fn explains_a_folder_that_is_not_a_working_copy() {
         "{} is not a Subversion working copy.",
         folder.path().display()
     )));
+}
+
+/// The names of what is in `folder`.
+fn names_in(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).unwrap();
+    entries
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_folder_that_opened_is_remembered_in_a_settings_folder_of_its_own() {
+    let fixture = Fixture::new();
+    let support = tempfile::tempdir().unwrap();
+    let mut app = start_in(support.path());
+    open(&mut app, &fixture.wc);
+    app.wait_for("9 changes").unwrap();
+    drop(app);
+    // Not in `default`, which every app without an id shares.
+    assert_eq!(names_in(support.path()), ["app.selene.svn"]);
+
+    let mut app = start_in(support.path());
+    app.wait_for("9 changes").unwrap();
+    app.wait_for("wc & co").unwrap();
 }
 
 /// Opens the fixture and waits for its list.

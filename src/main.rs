@@ -15,11 +15,11 @@ fn main() -> impl std::process::Termination {
         selene_svn::recent::open_at_start(folder.into());
     }
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<selene_svn::App>()),
+        platform::AppSource::Rust(selene_svn::root()),
         platform::AppOptions {
             title: "Selene".to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
-            app_id: "app.selene.svn".to_owned(),
+            app_id: selene_svn::APP_ID.to_owned(),
             size: (1200, 780),
             ..Default::default()
         },
