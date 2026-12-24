@@ -99,6 +99,7 @@ Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default fea
 | `src/svn/plan.rs` | What has to be added, deleted and committed for the ticked changes |
 | `src/svn/commit.rs` | Committing, and its errors in plain words |
 | `src/svn/update.rs` | What an update will bring, updating, and stopping it |
+| `src/svn/old_texts.rs` | The old texts read last, kept in memory for the next diff |
 | `src/svn/stamp.rs` | Whether a working copy changed since it was read |
 | `src/svn/names.rs` | File names in a form `svn.exe` can read |
 | `src/ui/` | The window, the lists of local and incoming changes, the commit panel and the diff |

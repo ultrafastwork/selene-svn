@@ -43,21 +43,21 @@ Speed is a feature with a test. Each number is checked by a benchmark, and a cha
 
 ### Where Selene is
 
-Measured on 24 December 2026 with `cargo bench --bench budget`, on a Ryzen 7 8845HS with mains power and a 60 Hz screen. Numbers are medians.
+Measured on 25 December 2026 with `cargo bench --bench budget`, on a Ryzen 7 8845HS with mains power and a 60 Hz screen. Numbers are medians.
 
 | Action | Budget | Measured | |
 |---|---|---|---|
-| Start to a usable window | 0.3 s | 0.19 s, or 0.43 s with the animation in which Windows opens it | Met |
-| Reopen a known working copy, showing the last known state | 0.5 s | Not built yet. A full check takes 0.4 s with 1,000 or 20,000 files, 0.6 s with 100,000, and **3.1 s** with 20,000 of them changed | |
-| Show one changed file after it is saved | 0.2 s | Not built yet. Pressing Refresh takes 0.10 s in a small working copy | |
-| Tick one, with 20,000 changes | 50 ms | 37 ms | Met |
-| Select all, with 20,000 changes | 50 ms | 36 ms | Met |
-| Filter, with 20,000 changes | 50 ms | 37 ms | Met |
+| Start to a usable window | 0.3 s | 0.19 to 0.27 s, or 0.44 to 0.50 s with the animation in which Windows opens it | Met |
+| Reopen a known working copy, showing the last known state | 0.5 s | Not built yet. A full check takes 0.4 s with 1,000 or 20,000 files, 0.5 s with 100,000, and **3.1 to 3.5 s** with 20,000 of them changed | |
+| Show one changed file after it is saved | 0.2 s | Not built yet. Pressing Refresh takes 0.12 s in a small working copy | |
+| Tick one, with 20,000 changes | 50 ms | 35 ms, or 53 ms in two of three runs | **At the limit** |
+| Select all, with 20,000 changes | 50 ms | 35 to 36 ms | Met |
+| Filter, with 20,000 changes | 50 ms | 36 ms, or 51 ms in one of three runs | **At the limit** |
 | Scrolling 20,000 changes, and a 1 MB diff | No dropped frames at 60 Hz | 60 frames a second, at most 19 ms between two | Met |
-| Open the diff of a 1 MB file | 0.1 s | 0.10 to 0.11 s | **At the limit** |
+| Open the diff of a 1 MB file | 0.1 s | 0.07 s again, 0.10 to 0.12 s the first time | **At the limit** the first time |
 | Search 100,000 log entries, once cached | 0.1 s | Not built yet | |
-| Memory with a small working copy | 60 MB | 21 MB, or 43 MB with a 1 MB diff open | Met |
-| Memory with 100,000 files and 20,000 changes | 100 MB | 28 MB | Met |
+| Memory with a small working copy | 60 MB | 21 MB, or 46 to 57 MB with a 1 MB diff open | Met |
+| Memory with 100,000 files and 20,000 changes | 100 MB | 28 to 29 MB | Met |
 | Processor use when nothing changes | 0% | 0.0% | Met |
 
 How it is measured:
@@ -69,7 +69,7 @@ How it is measured:
 
 ### Next to TortoiseSVN and SmartSVN
 
-The same working copies, computer and way of timing, from starting the program to a complete list of local changes. Windows' opening animation is included for all.
+Measured on 24 December 2026. The same working copies, computer and way of timing, from starting the program to a complete list of local changes. Windows' opening animation is included for all.
 
 | | Selene | TortoiseSVN 1.15.0, Check for Modifications | TortoiseSVN 1.15.0, Commit | SmartSVN 14.6 |
 |---|---|---|---|---|
@@ -87,14 +87,16 @@ What this comparison can't say:
 - SmartSVN also builds a folder tree and loads more than local changes. It was an evaluation copy with its first settings.
 - TortoiseSVN's icon overlays and its background cache (`TSVNCache`) are not counted, in time or in memory. Selene has nothing like them.
 - Ticking, filtering, scrolling and SmartSVN's diff were not measured in the other two. Their windows are made of other parts, which can't be driven and timed in the same way.
-- Update, log, blame and merge can't be compared: Selene doesn't have them yet.
+- Update was not measured. Log, blame and merge can't be compared: Selene doesn't have them yet.
 
 ### Where Selene is behind
 
 1. **Many changed files.** Opening them takes 3.1 s, six times the budget for reopening. Subversion needs 2.2 s of that. Selene has to remember the last state and check only the folders that changed, which is milestone 2.
 2. **Saved files don't show by themselves.** It takes a press on Refresh, and Refresh checks everything. This is milestone 2 as well.
-3. **The diff of a 1 MB file is at its limit,** with nothing to spare on a slower computer. Every diff starts `svn.exe` to get the old text. Keeping the last few old texts in memory, or loading the next one ahead, would avoid that.
+3. **The diff of a 1 MB file is at its limit,** the first time it opens, because that starts `svn.exe` to get the old text. The last few old texts are kept in memory, so opening it again takes 0.07 s. Loading the next one ahead would help the first time too.
 4. **Memory in a small working copy.** TortoiseSVN's Check for Modifications uses a third of Selene's, although it shows only a list.
+5. **Ticking and filtering 20,000 changes** takes two frames of the screen, and sometimes a third, which is just over the budget. The version before the update list did the same.
+
 ## Milestones
 
 The order matters: each milestone is useful by itself, and the riskiest questions come early.
