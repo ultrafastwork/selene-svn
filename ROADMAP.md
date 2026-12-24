@@ -114,7 +114,7 @@ The order matters: each milestone is useful by itself, and the riskiest question
 
 - [x] See changes and diffs
 - [x] Commit exactly what is ticked
-- [ ] Preview what an update will bring, then update everything or one folder
+- [x] Preview what an update will bring, then update everything or one folder
 - [ ] Resolve text conflicts: mine, theirs, both, or edit the result in a three-way view
 - [ ] Revert a file, a block or a line, with Undo
 - [ ] Log of a file, folder or working copy, with the diff of each revision

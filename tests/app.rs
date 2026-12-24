@@ -412,8 +412,7 @@ fn one_folder_can_be_updated_alone() {
     app.press("Update lib to r2").unwrap();
     wait(&mut app, "Updated to revision 2");
     wait(&mut app, "Incoming 1");
-    app.wait_for("lib has everything. Other folders may not.")
-        .unwrap();
+    app.wait_for("Nothing new in lib").unwrap();
     assert_eq!(fixture.read("lib/a.txt"), "theirs\n");
     assert_eq!(fixture.read("src/a.txt"), "one\ntwo\n");
 }

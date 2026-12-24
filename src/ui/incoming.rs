@@ -353,6 +353,7 @@ pub fn panel(state: State) -> impl IntoElement {
         _ if state.loaded.answer.loading() => "Asking the server…".to_owned(),
         None => String::new(),
         Some(summary) => match summary.items {
+            0 => format!("Up to date at r{}", summary.revision),
             1 => format!("1 incoming change up to r{}", summary.revision),
             n => format!("{n} incoming changes up to r{}", summary.revision),
         },
@@ -380,13 +381,6 @@ pub fn panel(state: State) -> impl IntoElement {
             )
             .estimated_item_size(px(ROW))
             .content_padding_x(px(8.0))
-            .empty(view().p_4().items_center().child(caption(move || {
-                if summary.with(|s| s.is_some()) {
-                    "Nothing new here"
-                } else {
-                    ""
-                }
-            })))
             .test_id("incoming")
             .flex_1(),
         )
@@ -765,13 +759,16 @@ pub fn nothing(state: State) -> AnyElement {
     }
     super::centered()
         .child(
-            text("Nothing new on the server")
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD),
+            text(move || match state.update.scope.get().as_str() {
+                "." => "Nothing new on the server".to_owned(),
+                folder => format!("Nothing new in {folder}"),
+            })
+            .text_lg()
+            .font_weight(FontWeight::SEMIBOLD),
         )
         .child(caption(move || match state.update.scope.get().as_str() {
             "." => "This working copy has everything.".to_owned(),
-            folder => format!("{folder} has everything. Other folders may not."),
+            _ => "Other folders may have something.".to_owned(),
         }))
         .into_element()
 }

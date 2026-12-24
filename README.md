@@ -2,7 +2,7 @@
 
 A fast, native Subversion client, written in Rust with [NSH](https://nsh.dev). There is no web view and no JavaScript engine.
 
-It opens a working copy, lists the local changes, shows their diffs and commits the ones you choose. It can't update, revert or show the log yet; see the [roadmap](ROADMAP.md).
+It opens a working copy, lists the local changes, shows their diffs and commits the ones you choose. It shows what an update will bring before it updates. It can't resolve conflicts, revert or show the log yet; see the [roadmap](ROADMAP.md).
 
 ## Requirements
 
@@ -32,7 +32,22 @@ Tick the changes to commit, write a message, and press **Commit** or Ctrl+Enter.
 - If a commit fails, the message and the ticks stay. Files it had already added stay added.
 - A running commit can't be cancelled, and the window stays open until it ends.
 
+## Update
+
+**Incoming** lists what the server has that your working copy doesn't, with each diff. Opening it changes nothing. Choose the whole working copy or one folder, and press **Update**.
+
+- The update goes to exactly the revision in the list. If the working copy changed since the list was read, Selene updates nothing and reads a new list.
+- Files you changed too are marked **Merges with yours** or **Will conflict**. Selene checks the first 100 of them, and marks the others **You changed it too**.
+- A conflict is left for you, with both versions kept. Use TortoiseSVN or `svn` to resolve it.
+- **Stop** ends an update and cleans up after it. What had already arrived stays, and the next update brings the rest.
+- Externals are not updated.
+- Selene asks the server only when you open **Incoming**, press **Refresh** after that, or commit or update.
+
+## Sign in
+
 Selene has no login dialog. It uses the credentials Subversion has saved, so if a server asks for a login, sign in once with TortoiseSVN or `svn` first.
+
+## File names
 
 `svn.exe` reads file names in the Windows code page. Selene works around this for files that exist, but it can't commit a deleted or missing file whose name has characters outside that code page. It says so and changes nothing. Turning on **Use Unicode UTF-8 for worldwide language support** in Windows' region settings should remove the limit.
 
@@ -42,7 +57,7 @@ Selene has no login dialog. It uses the credentials Subversion has saved, so if 
 cargo test
 ```
 
-The tests make real repositories, so they need `svn.exe` and `svnadmin.exe` from the same folder.
+The tests make real repositories, so they need `svn.exe` and Subversion's other programs from the same folder. One test program starts a server that only this computer can reach.
 
 GitHub runs them on Windows for every push and pull request, with formatting, clippy and `cargo audit`.
 
@@ -83,10 +98,12 @@ Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default fea
 | `src/svn/` | The `SvnBackend` trait, and `SvnCli`, which runs `svn` and reads its XML as a stream |
 | `src/svn/plan.rs` | What has to be added, deleted and committed for the ticked changes |
 | `src/svn/commit.rs` | Committing, and its errors in plain words |
+| `src/svn/update.rs` | What an update will bring, updating, and stopping it |
+| `src/svn/stamp.rs` | Whether a working copy changed since it was read |
 | `src/svn/names.rs` | File names in a form `svn.exe` can read |
-| `src/ui/` | The window, the list of changes, the commit panel and the diff |
+| `src/ui/` | The window, the lists of local and incoming changes, the commit panel and the diff |
 | `src/recent.rs` | The folder to open at the start, kept in `%APPDATA%\app.selene.svn` |
-| `tests/` | The backend, committing and the UI, all against real working copies |
+| `tests/` | The backend, committing, updating and the UI, all against real working copies |
 | `benches/budget/` | The performance budget, measured on real windows |
 
 ## License
