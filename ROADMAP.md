@@ -41,21 +41,60 @@ Speed is a feature with a test. Each number is checked by a benchmark, and a cha
 | Memory with 100,000 files and 20,000 changes | 100 MB |
 | Processor use when nothing changes | 0% |
 
-These are targets. Measured so far, on a Ryzen 7 8845HS with small text files and a warm disk cache:
+### Where Selene is
 
-| Measured | Result |
-|---|---|
-| Selene's memory, 100,000 files with 20,000 changed | 55 MB |
-| Selene's processor use when idle | 0% |
-| Starting `svn.exe` | about 0.1 s |
-| `svn status`, one folder of 100 files | about 0.08 s |
-| `svn status`, 100,000 files, nothing changed | about 0.6 s |
-| `svn status`, 100,000 files, 20,000 changed | **about 8 s** |
+Measured on 24 December 2026 with `cargo bench --bench budget`, on a Ryzen 7 8845HS with mains power and a 60 Hz screen. Numbers are medians.
 
-Memory is already good. The weak spot is a full check of a working copy with many changed files, and that time is spent inside Subversion. So Selene has to avoid full checks: remember the last state, and check only the folders that changed. This is why milestone 2 comes so early.
+| Action | Budget | Measured | |
+|---|---|---|---|
+| Start to a usable window | 0.3 s | 0.19 s, or 0.43 s with the animation in which Windows opens it | Met |
+| Reopen a known working copy, showing the last known state | 0.5 s | Not built yet. A full check takes 0.4 s with 1,000 or 20,000 files, 0.6 s with 100,000, and **3.1 s** with 20,000 of them changed | |
+| Show one changed file after it is saved | 0.2 s | Not built yet. Pressing Refresh takes 0.10 s in a small working copy | |
+| Tick one, with 20,000 changes | 50 ms | 37 ms | Met |
+| Select all, with 20,000 changes | 50 ms | 36 ms | Met |
+| Filter, with 20,000 changes | 50 ms | 37 ms | Met |
+| Scrolling 20,000 changes, and a 1 MB diff | No dropped frames at 60 Hz | 60 frames a second, at most 19 ms between two | Met |
+| Open the diff of a 1 MB file | 0.1 s | 0.10 to 0.11 s | **At the limit** |
+| Search 100,000 log entries, once cached | 0.1 s | Not built yet | |
+| Memory with a small working copy | 60 MB | 21 MB, or 43 MB with a 1 MB diff open | Met |
+| Memory with 100,000 files and 20,000 changes | 100 MB | 28 MB | Met |
+| Processor use when nothing changes | 0% | 0.0% | Met |
 
-TortoiseSVN and SmartSVN are not measured yet, so we can't claim to be faster.
+How it is measured:
 
+- The real app runs in a real window, and gets clicks, keys and wheel turns. A time ends at the last visible change, to the nearest frame (17 ms).
+- Memory is the private working set, the number Task Manager shows. Before, it was 55 MB with 20,000 changes, counted in another way.
+- The files are small texts, everything is on a local disk, and the disk cache is warm.
+- The 20,000 changed files keep their size, which is the slow case: Subversion has to compare their text. `svn status` then takes 2.2 s, and 1.6 s when the files got longer. These numbers vary with the state of the computer: single checks also took 5 s, and 16 s when nothing was cached. An earlier measurement was 8 s.
+
+### Next to TortoiseSVN and SmartSVN
+
+The same working copies, computer and way of timing, from starting the program to a complete list of local changes. Windows' opening animation is included for all.
+
+| | Selene | TortoiseSVN 1.15.0, Check for Modifications | TortoiseSVN 1.15.0, Commit | SmartSVN 14.6 |
+|---|---|---|---|---|
+| 1,000 files | **0.4 s** | 0.8 s | 0.7 s | 3.6 s |
+| 20,000 files | **0.4 s** | 0.9 s | 0.8 s | 4.9 s |
+| 100,000 files | **0.6 s** | 1.9 s | 1.4 s | 8.0 s, then it works for about 50 s more |
+| 100,000 files, 20,000 changed | **3.1 s** | 9.8 s | 12.2 s | 12 s, and 69 s in one of three runs |
+| Memory, 1,000 files | 21 MB | **7 MB** | 21 MB | 150 MB |
+| Memory, 100,000 files, 20,000 changed | **28 MB** | 210 MB | 227 MB | 540 MB |
+| Diff of a 1 MB file | **0.1 s** | 1.9 s, in a new TortoiseMerge window | | Not measured |
+
+What this comparison can't say:
+
+- TortoiseSVN opens a new window for each task, and SmartSVN is meant to stay open all day. Starting matters less for SmartSVN than these numbers suggest.
+- SmartSVN also builds a folder tree and loads more than local changes. It was an evaluation copy with its first settings.
+- TortoiseSVN's icon overlays and its background cache (`TSVNCache`) are not counted, in time or in memory. Selene has nothing like them.
+- Ticking, filtering, scrolling and SmartSVN's diff were not measured in the other two. Their windows are made of other parts, which can't be driven and timed in the same way.
+- Update, log, blame and merge can't be compared: Selene doesn't have them yet.
+
+### Where Selene is behind
+
+1. **Many changed files.** Opening them takes 3.1 s, six times the budget for reopening. Subversion needs 2.2 s of that. Selene has to remember the last state and check only the folders that changed, which is milestone 2.
+2. **Saved files don't show by themselves.** It takes a press on Refresh, and Refresh checks everything. This is milestone 2 as well.
+3. **The diff of a 1 MB file is at its limit,** with nothing to spare on a slower computer. Every diff starts `svn.exe` to get the old text. Keeping the last few old texts in memory, or loading the next one ahead, would avoid that.
+4. **Memory in a small working copy.** TortoiseSVN's Check for Modifications uses a third of Selene's, although it shows only a list.
 ## Milestones
 
 The order matters: each milestone is useful by itself, and the riskiest questions come early.
@@ -64,12 +103,12 @@ The order matters: each milestone is useful by itself, and the riskiest question
 
 - [x] Put the project under version control
 - [ ] Run the tests, clippy and `cargo audit` on every change
-- [ ] Benchmarks for the budget above, on generated working copies of 1,000, 20,000 and 100,000 files
-- [ ] The same benchmarks for TortoiseSVN and SmartSVN, where they can be measured fairly
-- [ ] A settings folder of its own (it is now the shared `%APPDATA%\default`)
-- [ ] Remember a folder only after it opened as a working copy
+- [x] Benchmarks for the budget above, on generated working copies of 1,000, 20,000 and 100,000 files
+- [x] The same benchmarks for TortoiseSVN and SmartSVN, where they can be measured fairly
+- [x] A settings folder of its own, `%APPDATA%\app.selene.svn`
+- [x] Remember a folder only after it opened as a working copy
 
-**Done when** every budget has a measured number, and we know where Selene is behind.
+**Done when** every budget has a measured number or is not built yet, and we know where Selene is behind.
 
 ### 1. The whole day in one window
 
@@ -159,12 +198,13 @@ What people still open the old tools for.
 
 Selene runs `svn.exe`. This is simple and safe: a crash in Subversion can't take Selene down. It also costs a new process for each action, and brings limits with unusual file names.
 
-The library would save about 0.1 s on each action, but probably not the 8 s of a large check, since the same Subversion code does that work. It is also C code that Selene would have to build, ship and keep free of known vulnerabilities.
+The library would save about 0.1 s on each action, but probably not the 2 s or more of a large check, since the same Subversion code does that work. It is also C code that Selene would have to build, ship and keep free of known vulnerabilities.
 
 **Decide at the end of milestone 2,** from the benchmarks. Stay with `svn.exe` if it meets the budget. The `SvnBackend` trait keeps both possible.
 
 ## Rules that don't change
 
+- Fast, light on memory and beautiful, all three. None is paid for with another
 - Never lose work. Anything that can destroy local changes can be undone, or asks first
 - Never commit more, or less, than what is shown
 - Errors in plain words, with the next step
