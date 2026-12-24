@@ -2,7 +2,11 @@
 
 A fast, native Subversion client, written in Rust with [NSH](https://nsh.dev). There is no web view and no JavaScript engine.
 
-It opens a working copy, lists the local changes, shows their diffs and commits the ones you choose. It shows what an update will bring before it updates. It can't resolve conflicts, revert or show the log yet; see the [roadmap](ROADMAP.md).
+It opens a working copy, lists the local changes, shows their diffs and commits the ones you choose. It shows what an update will bring before it updates, and resolves conflicts in the text. It can't revert or show the log yet; see the [roadmap](ROADMAP.md).
+
+![A diff in Selene, with the list of changes beside it](docs/changes.png)
+
+![Resolving a conflict in Selene: both versions beside each other, and the result below them](docs/conflict.png)
 
 ## Requirements
 
@@ -38,13 +42,27 @@ Tick the changes to commit, write a message, and press **Commit** or Ctrl+Enter.
 
 - The update goes to exactly the revision in the list. If the working copy changed since the list was read, Selene updates nothing and reads a new list.
 - Files you changed too are marked **Merges with yours** or **Will conflict**. Selene checks the first 100 of them, and marks the others **You changed it too**.
-- A conflict is left for you, with both versions kept. Use TortoiseSVN or `svn` to resolve it.
+- A conflict is left for you, with both versions kept. See [Resolve conflicts](#resolve-conflicts).
 - **Stop** ends an update and cleans up after it. What had already arrived stays, and the next update brings the rest.
 - Externals are not updated.
 - Selene asks the server only when you open **Incoming**, press **Refresh** after that, or commit or update.
 
-## Sign in
+## Resolve conflicts
 
+Pick a file marked **C** in **Changes**. Your version and theirs show beside each other, with what was there before both.
+
+- Under each conflict, take **Mine**, **Theirs**, or both in either order. Everything that merged by itself stays, whatever you take.
+- The result is below, and you can type in it. Ctrl+Z also undoes a choice.
+- Nothing is written until you press **Mark as resolved**. If the file changed on disk in the meantime, or another program has it open, Selene writes nothing and says so.
+- The file from before and your version are kept for 30 days in `%LOCALAPPDATA%\app.selene.svn\kept`. **Show them** opens the folder.
+- Choices that are not written yet stay while you look at other files. They are lost when Selene closes, so it asks first.
+- For a file that isn't text, such as an image or UTF-16, keep one of the two.
+- A file that mixes line ends or isn't UTF-8 can't be typed in here. Choosing works, and keeps every other byte.
+- Files over 512 KB show the result only when you press **Edit the result**, and then without colors, to save memory.
+
+Conflicts in properties, and those of moved or deleted items, still need TortoiseSVN or `svn`. Selene says which kind it is.
+
+## Sign in
 Selene has no login dialog. It uses the credentials Subversion has saved, so if a server asks for a login, sign in once with TortoiseSVN or `svn` first.
 
 ## File names
@@ -105,12 +123,14 @@ Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default fea
 | `src/svn/plan.rs` | What has to be added, deleted and committed for the ticked changes |
 | `src/svn/commit.rs` | Committing, and its errors in plain words |
 | `src/svn/update.rs` | What an update will bring, updating, and stopping it |
+| `src/svn/conflict.rs` | Reading a conflict, and resolving it without losing either version |
 | `src/svn/old_texts.rs` | The old texts read last, kept in memory for the next diff |
 | `src/svn/stamp.rs` | Whether a working copy changed since it was read |
 | `src/svn/names.rs` | File names in a form `svn.exe` can read |
-| `src/ui/` | The window, the lists of local and incoming changes, the commit panel and the diff |
+| `src/merge.rs` | The result of a conflict while you choose and type |
+| `src/ui/` | The window, the lists of local and incoming changes, the commit panel, the diff and the conflict view |
 | `src/recent.rs` | The folder to open at the start, kept in `%APPDATA%\app.selene.svn` |
-| `tests/` | The backend, committing, updating and the UI, all against real working copies |
+| `tests/` | The backend, committing, updating, resolving and the UI, all against real working copies |
 | `benches/budget/` | The performance budget, measured on real windows |
 
 ## License

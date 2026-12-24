@@ -57,6 +57,7 @@ Measured on 25 December 2026 with `cargo bench --bench budget`, on a Ryzen 7 884
 | Open the diff of a 1 MB file | 0.1 s | 0.07 s again, 0.10 to 0.12 s the first time | **At the limit** the first time |
 | Search 100,000 log entries, once cached | 0.1 s | Not built yet | |
 | Memory with a small working copy | 60 MB | 21 MB, or 46 to 57 MB with a 1 MB diff open | Met |
+| The same, with a 1 MB file in conflict open | 60 MB | 55 to 57 MB, or **66 to 69 MB** while its result is edited | **Over** while editing |
 | Memory with 100,000 files and 20,000 changes | 100 MB | 28 to 29 MB | Met |
 | Processor use when nothing changes | 0% | 0.0% | Met |
 
@@ -64,6 +65,7 @@ How it is measured:
 
 - The real app runs in a real window, and gets clicks, keys and wheel turns. A time ends at the last visible change, to the nearest frame (17 ms).
 - Memory is the private working set, the number Task Manager shows. Before, it was 55 MB with 20,000 changes, counted in another way.
+- The conflicts were measured by hand, without the benchmark, once or twice each.
 - The files are small texts, everything is on a local disk, and the disk cache is warm.
 - The 20,000 changed files keep their size, which is the slow case: Subversion has to compare their text. `svn status` then takes 2.2 s, and 1.6 s when the files got longer. These numbers vary with the state of the computer: single checks also took 5 s, and 16 s when nothing was cached. An earlier measurement was 8 s.
 
@@ -96,6 +98,7 @@ What this comparison can't say:
 3. **The diff of a 1 MB file is at its limit,** the first time it opens, because that starts `svn.exe` to get the old text. The last few old texts are kept in memory, so opening it again takes 0.07 s. Loading the next one ahead would help the first time too.
 4. **Memory in a small working copy.** TortoiseSVN's Check for Modifications uses a third of Selene's, although it shows only a list.
 5. **Ticking and filtering 20,000 changes** takes two frames of the screen, and sometimes a third, which is just over the budget. The version before the update list did the same.
+6. **Editing the result of a 1 MB conflict** takes 6 to 9 MB more than the budget, because it holds the text once more. Such a file opens the editor only when asked. A conflict in a small file takes about 34 MB.
 
 ## Milestones
 
@@ -117,7 +120,7 @@ The order matters: each milestone is useful by itself, and the riskiest question
 - [x] See changes and diffs
 - [x] Commit exactly what is ticked
 - [x] Preview what an update will bring, then update everything or one folder
-- [ ] Resolve text conflicts: mine, theirs, both, or edit the result in a three-way view
+- [x] Resolve text conflicts: mine, theirs, both, or edit the result in a three-way view
 - [ ] Revert a file, a block or a line, with Undo
 - [ ] Log of a file, folder or working copy, with the diff of each revision
 - [ ] Sign-in and certificate prompts, with passwords kept only by Subversion or Windows
