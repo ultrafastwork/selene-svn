@@ -59,7 +59,13 @@ cargo test
 
 The tests make real repositories, so they need `svn.exe` and Subversion's other programs from the same folder. One test program starts a server that only this computer can reach.
 
-GitHub runs them on Windows for every push and pull request, with formatting, clippy and `cargo audit`.
+The checks on GitHub are turned off, so run these before a push too:
+
+```powershell
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo audit
+```
 
 ## Benchmarks
 
