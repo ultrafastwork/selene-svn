@@ -121,7 +121,7 @@ The order matters: each milestone is useful by itself, and the riskiest question
 - [x] Commit exactly what is ticked
 - [x] Preview what an update will bring, then update everything or one folder
 - [x] Resolve text conflicts: mine, theirs, both, or edit the result in a three-way view
-- [ ] Revert a file, a block or a line, with Undo
+- [x] Revert a file, a block or a line, with Undo
 - [ ] Log of a file, folder or working copy, with the diff of each revision
 - [ ] Sign-in and certificate prompts, with passwords kept only by Subversion or Windows
 - [ ] Cleanup, ignore, lock and unlock

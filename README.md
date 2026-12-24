@@ -2,9 +2,11 @@
 
 A fast, native Subversion client, written in Rust with [NSH](https://nsh.dev). There is no web view and no JavaScript engine.
 
-It opens a working copy, lists the local changes, shows their diffs and commits the ones you choose. It shows what an update will bring before it updates, and resolves conflicts in the text. It can't revert or show the log yet; see the [roadmap](ROADMAP.md).
+It opens a working copy, lists the local changes, shows their diffs and commits the ones you choose. It shows what an update will bring before it updates, and resolves conflicts in the text. It reverts a file, a block or single lines, and can undo that. It can't show the log yet; see the [roadmap](ROADMAP.md).
 
 ![A diff in Selene, with the list of changes beside it](docs/changes.png)
+
+![After reverting two lines in Selene: a strip above the diff offers Undo](docs/revert.png)
 
 ![Resolving a conflict in Selene: both versions beside each other, and the result below them](docs/conflict.png)
 
@@ -46,6 +48,18 @@ Tick the changes to commit, write a message, and press **Commit** or Ctrl+Enter.
 - **Stop** ends an update and cleans up after it. What had already arrived stays, and the next update brings the rest.
 - Externals are not updated.
 - Selene asks the server only when you open **Incoming**, press **Refresh** after that, or commit or update.
+
+## Revert
+
+**Revert file** takes a change back whole, **Revert** beside a block only that block. For single lines, press or drag over their line numbers, then press **Revert 2 lines**. Selene asks no questions first, because **Undo** or Ctrl+Z brings everything back.
+
+- Changed lines go back, added lines go away, and deleted lines return. The rest of the file keeps every byte.
+- An added file stays on disk, unversioned. A moved item goes back with both its halves, and a folder with everything in it. The button says how many changes that is.
+- Binary, added, deleted, missing and replaced files go back only whole. Conflicts have to be resolved first.
+- If the file changed since it was shown, or another program has it open, Selene reverts nothing and says so.
+- Selene refuses what Undo couldn't bring back. That is a copied or moved folder with unversioned or ignored files in it, a replaced folder, and some properties with characters outside the Windows code page.
+- The version from before is kept for 30 days in `%LOCALAPPDATA%\app.selene.svn\kept`. **Show it** opens the folder.
+- Undo works for every revert since you opened the folder, the newest first, until Selene closes. It doesn't bring back change lists. If the file changed after the revert, Undo writes nothing, and you can copy from the kept version.
 
 ## Resolve conflicts
 
@@ -124,13 +138,16 @@ Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default fea
 | `src/svn/commit.rs` | Committing, and its errors in plain words |
 | `src/svn/update.rs` | What an update will bring, updating, and stopping it |
 | `src/svn/conflict.rs` | Reading a conflict, and resolving it without losing either version |
+| `src/svn/revert.rs` | Reverting items and lines, and undoing that |
+| `src/svn/files.rs` | Keeping and replacing files so that nothing is lost |
 | `src/svn/old_texts.rs` | The old texts read last, kept in memory for the next diff |
 | `src/svn/stamp.rs` | Whether a working copy changed since it was read |
 | `src/svn/names.rs` | File names in a form `svn.exe` can read |
 | `src/merge.rs` | The result of a conflict while you choose and type |
-| `src/ui/` | The window, the lists of local and incoming changes, the commit panel, the diff and the conflict view |
+| `src/lines.rs` | Which old line stands beside which new one, for reverting single lines |
+| `src/ui/` | The window, the lists of local and incoming changes, the commit panel, the diff, reverting and the conflict view |
 | `src/recent.rs` | The folder to open at the start, kept in `%APPDATA%\app.selene.svn` |
-| `tests/` | The backend, committing, updating, resolving and the UI, all against real working copies |
+| `tests/` | The backend, committing, updating, resolving, reverting and the UI, all against real working copies |
 | `benches/budget/` | The performance budget, measured on real windows |
 
 ## License
