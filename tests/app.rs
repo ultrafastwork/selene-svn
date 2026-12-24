@@ -33,7 +33,7 @@ fn start_with(support: Option<&Path>) -> Headless {
 }
 
 fn open(app: &mut Headless, folder: &Path) {
-    app.on_pick_paths(vec![folder.to_path_buf()]).unwrap();
+    app.on_open_dialog(vec![folder.to_path_buf()]).unwrap();
     app.press("Open folder").unwrap();
 }
 
@@ -92,13 +92,14 @@ fn a_folder_that_did_not_open_does_not_show_the_last_ones_place() {
     open(&mut app, &fixture.wc);
     app.wait_for("^/  ·  r1").unwrap();
 
-    app.on_pick_paths(vec![plain.path().to_path_buf()]).unwrap();
+    app.on_open_dialog(vec![plain.path().to_path_buf()])
+        .unwrap();
     app.press("Open…").unwrap();
     app.wait_for("Selene can't show this").unwrap();
     assert!(!app.shows("^/  ·  r1"));
 
     // It comes back with the folder it belongs to.
-    app.on_pick_paths(vec![fixture.wc.clone()]).unwrap();
+    app.on_open_dialog(vec![fixture.wc.clone()]).unwrap();
     app.press("Open…").unwrap();
     app.wait_for("^/  ·  r1").unwrap();
 }
@@ -143,7 +144,8 @@ fn a_folder_that_did_not_open_is_not_remembered() {
     // Nor does it replace the last one that did.
     open(&mut app, &fixture.wc);
     app.wait_for("9 changes").unwrap();
-    app.on_pick_paths(vec![plain.path().to_path_buf()]).unwrap();
+    app.on_open_dialog(vec![plain.path().to_path_buf()])
+        .unwrap();
     app.press("Open…").unwrap();
     app.wait_for("Selene can't show this").unwrap();
     drop(app);

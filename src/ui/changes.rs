@@ -100,6 +100,7 @@ pub fn panel(state: State) -> impl IntoElement {
                         .value(state.filter)
                         .on_change(move |text: &str| state.filter.set(text.to_owned()))
                         .placeholder("Filter by path")
+                        .auto_correct(false)
                         .test_id("filter")
                         .text_sm()
                         .text_color(palette::foreground())

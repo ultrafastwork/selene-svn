@@ -17,7 +17,6 @@ use nsh_core::{
         Stored,
         desktop::{WindowRef, current_window, window as app_window},
     },
-    file_dialog::OpenDialog,
     prelude::*,
 };
 
@@ -163,22 +162,19 @@ impl State {
             {
                 return;
             }
-            let picked = pick_paths(OpenDialog::folders().button_label("Open"));
-            match picked.await {
-                Ok(Some(paths)) => {
-                    if let Some(folder) = paths.into_iter().next() {
-                        self.chosen.replace(Some(folder.clone()));
-                        batch(|| {
-                            self.picked.set(None);
-                            self.filter.set(String::new());
-                            self.commit.folder_changed();
-                            self.tab.set(Tab::Changes);
-                            self.update.folder_changed();
-                            self.resolve.folder_changed();
-                            self.reverts.folder_changed();
-                            self.folder.set(Some(folder));
-                        });
-                    }
+            match file_dialog().button_label("Open").open_folder().await {
+                Ok(Some(folder)) => {
+                    self.chosen.replace(Some(folder.clone()));
+                    batch(|| {
+                        self.picked.set(None);
+                        self.filter.set(String::new());
+                        self.commit.folder_changed();
+                        self.tab.set(Tab::Changes);
+                        self.update.folder_changed();
+                        self.resolve.folder_changed();
+                        self.reverts.folder_changed();
+                        self.folder.set(Some(folder));
+                    });
                 }
                 Ok(None) => {}
                 Err(error) => log::warn!("no folder dialog: {error}"),

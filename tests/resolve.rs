@@ -20,7 +20,7 @@ fn start(fixture: &Fixture, support: Option<&Path>) -> Headless {
     config.viewport = size(px(1200.0), px(900.0));
     let mut app = Headless::start(config).unwrap();
     app.answer_dialogs_myself();
-    app.on_pick_paths(vec![fixture.wc.clone()]).unwrap();
+    app.on_open_dialog(vec![fixture.wc.clone()]).unwrap();
     app.press("Open folder").unwrap();
     app
 }

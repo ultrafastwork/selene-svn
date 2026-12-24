@@ -6,7 +6,7 @@ use std::{
     fs,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use common::Fixture;
@@ -26,7 +26,7 @@ fn start(fixture: &Fixture) -> (Headless, TempDir) {
     config.environment.os = Os::Windows;
     config.viewport = size(px(1200.0), px(900.0));
     let mut app = Headless::start(config).unwrap();
-    app.on_pick_paths(vec![fixture.wc.clone()]).unwrap();
+    app.on_open_dialog(vec![fixture.wc.clone()]).unwrap();
     app.press("Open folder").unwrap();
     (app, support)
 }
@@ -291,7 +291,7 @@ fn another_folder_starts_afresh() {
     app.press("id:revert").unwrap();
     wait(&mut app, "Reverted a.txt");
     let open = |app: &mut Headless, folder: &Path| {
-        app.on_pick_paths(vec![folder.to_path_buf()]).unwrap();
+        app.on_open_dialog(vec![folder.to_path_buf()]).unwrap();
         app.press("Open…").unwrap();
     };
     open(&mut app, &two.wc);
@@ -308,8 +308,10 @@ fn the_window_waits_for_a_revert() {
     wait(&mut app, "id:revert");
     app.press("id:revert").unwrap();
     app.press_window_close("main").unwrap();
-    // Whether it closed after it or stays, the file is whole.
-    app.idle(Duration::from_millis(500)).unwrap();
-    let now = fixture.read("a.txt");
-    assert!(now == text(&[]), "{now}");
+    // Closing doesn't cut it off. How long it takes depends on the computer.
+    let start = Instant::now();
+    while fixture.read("a.txt") != text(&[]) {
+        assert!(start.elapsed() < Duration::from_secs(10), "not reverted");
+        app.idle(Duration::from_millis(50)).unwrap();
+    }
 }

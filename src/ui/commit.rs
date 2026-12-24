@@ -282,6 +282,8 @@ pub fn panel(state: State, hidden: impl Fn() -> usize + Copy + 'static) -> impl 
                 .multiline(true)
                 .readonly(move || commit.running())
                 .placeholder("Commit message")
+                // Windows would change names from the code while they are typed.
+                .auto_correct(false)
                 .label("Commit message")
                 .test_id("message")
                 .text_sm()
