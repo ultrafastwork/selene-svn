@@ -321,11 +321,10 @@ fn lines_button(
         (true, false) => px(72.0),
         _ => px(12.0),
     };
-    // From the left of the line numbers, where this is placed, to the end of the line.
+    // From the left of the line numbers, where `palette::diff` places this, to the end
+    // of the line.
     view()
-        .absolute()
-        .top_0()
-        .left_0()
+        .flex_none()
         .w(move || Length::from(wide()))
         .pr(gap)
         .flex_row()

@@ -10,10 +10,10 @@ use nsh_core::{
 };
 
 use super::{
-    State, Tab, action,
+    State, Tab,
     commit::{note, words},
     palette,
-    resolve::{kept_folder, small},
+    resolve::kept_folder,
 };
 use crate::svn::{
     Change, ChangeKind, RevertError, RevertProblem, Reverted, Seen, SvnError, Swap, covered, find,
@@ -316,13 +316,29 @@ pub fn whole(state: State, change: Change, seen: Seen) -> impl IntoElement {
         true => "Reverting…".to_owned(),
         false => words.clone(),
     };
-    action(shown, false, move || {
+    compact(shown, move || {
         state.start_revert(change.clone(), What::All(seen.clone()));
     })
-    .px_3()
-    .py(px(6.0))
     .disabled(move || state.busy())
     .test_id("revert")
+}
+
+/// A button as small as those in the title bar.
+fn compact(
+    label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    nsh_base::button()
+        .on_press(on_press)
+        .disabled_style(|s| s.opacity(0.45))
+        .px_3()
+        .py(px(6.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(palette::border())
+        .hover(|s| s.bg(palette::hover()))
+        .active(|s| s.bg(palette::selected()))
+        .child(text(label).text_xs().font_weight(FontWeight::MEDIUM))
 }
 
 /// The button of a block, or of the lines that are picked.
@@ -432,12 +448,18 @@ pub fn outcome(state: State) -> impl IntoElement {
             }
             Strip::Failed { path, error, again } => {
                 let (title, advice) = error.problem.explanation(&path);
+                // The title names the item already.
+                let detail = if error.detail == path {
+                    String::new()
+                } else {
+                    error.detail
+                };
                 strip(
                     state,
                     title,
                     palette::deleted(),
                     advice,
-                    error.detail,
+                    detail,
                     error.kept,
                     again.then_some("Try again"),
                 )
@@ -482,15 +504,13 @@ fn strip(
                 )
                 .children((!detail.is_empty()).then(|| words(detail))),
         )
-        .children(kept.map(|kept| small("Show it", move || show(kept.clone()))))
+        .children(kept.map(|kept| compact("Show it", move || show(kept.clone()))))
         .children(undo.map(|label| {
             let words = move || match reverts.is(Job::Undo) {
                 true => "Undoing…",
                 false => label,
             };
-            action(words, false, move || state.start_undo())
-                .px_3()
-                .py(px(6.0))
+            compact(words, move || state.start_undo())
                 .disabled(move || state.busy())
                 .accessibility_hint("Ctrl+Z")
                 .test_id("undo")

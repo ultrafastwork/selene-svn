@@ -89,6 +89,8 @@ pub fn diff() -> DiffViewClasses {
     classes.filler = Some("bg-[#f5f6fb] dark:bg-[#161a26]".into());
     classes.separator = Some("bg-[#e9ebf5] dark:bg-[#1e2333]".into());
     classes.line_number = Some("text-[#5f6880] dark:text-[#939bb3]".into());
+    // The button for the selected lines is placed from the left of their numbers.
+    classes.add_annotation = Some("justify-start".into());
     classes
 }
 
