@@ -102,7 +102,7 @@ The order matters: each milestone is useful by itself, and the riskiest question
 ### 0. Solid ground
 
 - [x] Put the project under version control
-- [ ] Run the tests, clippy and `cargo audit` on every change
+- [x] Run the tests, clippy and `cargo audit` on every change
 - [x] Benchmarks for the budget above, on generated working copies of 1,000, 20,000 and 100,000 files
 - [x] The same benchmarks for TortoiseSVN and SmartSVN, where they can be measured fairly
 - [x] A settings folder of its own, `%APPDATA%\app.selene.svn`
