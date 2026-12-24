@@ -1,6 +1,7 @@
 //! Reading `svn --xml` output as a stream.
 
 use std::{
+    collections::HashMap,
     io::BufRead,
     path::{Path, PathBuf},
 };
@@ -35,15 +36,22 @@ pub fn status(input: impl BufRead, root: &Path) -> Result<Vec<Change>, SvnError>
     let mut buffer = Vec::new();
     let mut changes = Vec::new();
     let mut path = None;
+    let mut target = String::new();
     let mut finished = false;
     loop {
         match reader.read_event_into(&mut buffer).map_err(bad)? {
             Event::Start(tag) | Event::Empty(tag) => match tag.name().as_ref() {
+                "target" => {
+                    target = relative(&attribute(&tag, "path")?.unwrap_or_default(), root);
+                }
                 "entry" => path = attribute(&tag, "path")?,
                 "wc-status" => {
                     if let Some(path) = path.take()
-                        && let Some(change) = change(&tag, &path, root)?
+                        && let Some(mut change) = change(&tag, &path, root)?
                     {
+                        for half in [&mut change.moved_from, &mut change.moved_to] {
+                            *half = half.take().map(|path| outside(path, &target));
+                        }
                         changes.push(change);
                     }
                 }
@@ -60,6 +68,142 @@ pub fn status(input: impl BufRead, root: &Path) -> Result<Vec<Change>, SvnError>
     }
     changes.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(changes)
+}
+
+/// The paths in `svn status --xml` whose state `keep` accepts, sorted.
+pub fn paths(
+    input: impl BufRead,
+    root: &Path,
+    keep: fn(&str) -> bool,
+) -> Result<Vec<String>, SvnError> {
+    let mut reader = Reader::from_reader(input);
+    let mut buffer = Vec::new();
+    let (mut path, mut found) = (String::new(), Vec::new());
+    loop {
+        match reader.read_event_into(&mut buffer).map_err(bad)? {
+            Event::Start(tag) | Event::Empty(tag) => match tag.name().as_ref() {
+                "entry" => path = attribute(&tag, "path")?.unwrap_or_default(),
+                "wc-status" if keep(&attribute(&tag, "item")?.unwrap_or_default()) => {
+                    found.push(relative(&path, root));
+                }
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// What `svn info` says about an item that is not simply there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct About {
+    pub folder: bool,
+    /// The URL and revision it was copied from.
+    pub copied_from: Option<(String, String)>,
+}
+
+/// Reads `svn info --xml` of several paths.
+pub fn about(input: impl BufRead, root: &Path) -> Result<HashMap<String, About>, SvnError> {
+    let mut reader = Reader::from_reader(input);
+    let mut buffer = Vec::new();
+    let mut found = HashMap::new();
+    let (mut path, mut about) = (String::new(), About::default());
+    let (mut text, mut url) = (String::new(), String::new());
+    loop {
+        match reader.read_event_into(&mut buffer).map_err(bad)? {
+            Event::Start(tag) => {
+                text.clear();
+                if tag.name().as_ref() == "entry" {
+                    path = relative(&attribute(&tag, "path")?.unwrap_or_default(), root);
+                    about.folder = attribute(&tag, "kind")?.as_deref() == Some("dir");
+                }
+            }
+            Event::Text(part) => text.push_str(&part),
+            Event::GeneralRef(entity) => resolve_entity(&entity, &mut text)?,
+            Event::End(tag) => match tag.name().as_ref() {
+                "copy-from-url" => url = std::mem::take(&mut text),
+                "copy-from-rev" => {
+                    about.copied_from = Some((std::mem::take(&mut url), std::mem::take(&mut text)));
+                }
+                "entry" => {
+                    found.insert(std::mem::take(&mut path), std::mem::take(&mut about));
+                }
+                _ => {}
+            },
+            Event::Eof => return Ok(found),
+            _ => {}
+        }
+        buffer.clear();
+    }
+}
+
+/// The names and values of an item's properties, sorted by name.
+pub type Properties = Vec<(String, Vec<u8>)>;
+
+/// Reads `svn proplist --verbose --xml`, by path. Items without any are left out.
+pub fn properties(
+    input: impl BufRead,
+    root: &Path,
+) -> Result<HashMap<String, Properties>, SvnError> {
+    let mut reader = Reader::from_reader(input);
+    let mut buffer = Vec::new();
+    let mut found: HashMap<String, Properties> = HashMap::new();
+    let (mut path, mut name) = (String::new(), String::new());
+    let (mut text, mut encoded) = (String::new(), false);
+    loop {
+        match reader.read_event_into(&mut buffer).map_err(bad)? {
+            Event::Start(tag) => match tag.name().as_ref() {
+                "target" => path = relative(&attribute(&tag, "path")?.unwrap_or_default(), root),
+                "property" => {
+                    name = attribute(&tag, "name")?.unwrap_or_default();
+                    encoded = attribute(&tag, "encoding")?.is_some();
+                    text.clear();
+                }
+                _ => {}
+            },
+            // `svn` ends its lines with CR LF. A CR of the value itself is an entity.
+            Event::Text(part) => text.extend(part.chars().filter(|c| *c != '\r')),
+            Event::GeneralRef(entity) => resolve_entity(&entity, &mut text)?,
+            Event::End(tag) if tag.name().as_ref() == "property" => {
+                let value = match encoded {
+                    true => base64(&text).ok_or_else(|| bad("a property can't be read"))?,
+                    false => std::mem::take(&mut text).into_bytes(),
+                };
+                let of = found.entry(path.clone()).or_default();
+                of.push((std::mem::take(&mut name), value));
+                of.sort();
+            }
+            Event::Eof => return Ok(found),
+            _ => {}
+        }
+        buffer.clear();
+    }
+}
+
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let (mut bits, mut count) = (0u32, 0);
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    for byte in text.bytes().filter(|b| !b.is_ascii_whitespace()) {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        bits = bits << 6 | u32::from(value);
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    Some(out)
 }
 
 /// What `svn status --show-updates` says.
@@ -147,6 +291,22 @@ fn change(tag: &BytesStart<'_>, path: &str, root: &Path) -> Result<Option<Change
         moved_from: moved("moved-from")?,
         moved_to: moved("moved-to")?,
     }))
+}
+
+/// `svn` gives the other half of a move from the target it was asked about, even when
+/// that is a file, if it is outside of it: `../b` for what is beside the target `a`.
+fn outside(path: Box<str>, target: &str) -> Box<str> {
+    if target == "." || !path.starts_with("../") {
+        return path;
+    }
+    let mut parts: Vec<&str> = target.split('/').collect();
+    for part in path.split('/') {
+        match part {
+            ".." if parts.last().is_some_and(|last| *last != "..") => drop(parts.pop()),
+            part => parts.push(part),
+        }
+    }
+    parts.join("/").into()
 }
 
 /// `path` from `root`, as [`Change::path`] holds it.
@@ -355,6 +515,30 @@ mod tests {
             status(xml.as_bytes(), Path::new(ROOT)),
             Err(SvnError::BadOutput(_))
         ));
+    }
+
+    #[test]
+    fn a_moves_other_half_is_found_from_the_target() {
+        let from = |path: &str, target| outside(path.into(), target).into_string();
+        assert_eq!(from("../../moved.txt", "d/1.txt"), "moved.txt");
+        assert_eq!(from("../d/1.txt", "moved.txt"), "d/1.txt");
+        assert_eq!(from("d/2.txt", "d"), "d/2.txt");
+        // Outside the opened folder.
+        assert_eq!(from("../x", "."), "../x");
+        assert_eq!(from("../../x", "a"), "../x");
+    }
+
+    #[test]
+    fn property_values_keep_their_bytes() {
+        let xml = "<properties>\r\n<target path=\"wc/a\">\r\n<property name=\"p\">a&#13;\r\nb&amp;\r\n</property>\r\n<property name=\"b\" encoding=\"base64\">AAH/\r\n</property><property name=\"e\"></property></target></properties>";
+        let found = properties(xml.as_bytes(), Path::new(ROOT)).unwrap();
+        let of = |name: &str, value: &[u8]| (name.to_owned(), value.to_vec());
+        assert_eq!(
+            found["a"],
+            [of("b", &[0, 1, 255]), of("e", b""), of("p", b"a\r\nb&\n")]
+        );
+        assert_eq!(base64("aGk="), Some(b"hi".to_vec()));
+        assert_eq!(base64("?"), None);
     }
 
     #[test]

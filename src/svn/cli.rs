@@ -12,9 +12,9 @@ use std::{
 
 use super::{
     Cancel, Change, ChangeKind, CommitError, CommitProgress, Committed, Conflict, Diff, Incoming,
-    IncomingItem, Resolution, ResolveError, SvnBackend, SvnError, UpdateError, UpdateProgress,
-    Updated, Version, WorkingCopy, commit, conflict, decode, names, old_texts::OldTexts,
-    stamp::Stamp, update, xml,
+    IncomingItem, Resolution, ResolveError, RevertError, Reverted, Seen, SvnBackend, SvnError,
+    Swap, UpdateError, UpdateProgress, Updated, Version, WorkingCopy, commit, conflict, decode,
+    names, old_texts::OldTexts, revert, stamp::Stamp, update, xml,
 };
 
 /// The oldest client Selene runs: the first without CVE-2024-45720 (argument
@@ -374,6 +374,32 @@ impl SvnBackend for SvnCli {
         kept: &Path,
     ) -> Result<PathBuf, ResolveError> {
         conflict::resolve(self, root, path, conflict, resolution, kept)
+    }
+
+    fn revert(
+        &self,
+        root: &Path,
+        path: &str,
+        items: &[Change],
+        seen: &Seen,
+        kept: &Path,
+    ) -> Result<Reverted, RevertError> {
+        revert::revert(self, root, path, items, seen, kept)
+    }
+
+    fn revert_lines(
+        &self,
+        root: &Path,
+        change: &Change,
+        shown: (&str, &str),
+        swaps: &[Swap],
+        kept: &Path,
+    ) -> Result<Reverted, RevertError> {
+        revert::revert_lines(self, root, change, shown, swaps, kept)
+    }
+
+    fn undo(&self, root: &Path, reverted: &Reverted) -> Result<(), RevertError> {
+        revert::undo(self, root, reverted)
     }
 }
 

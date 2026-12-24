@@ -472,7 +472,7 @@ impl Output {
 /// The paths don't hold `root`. Its folders may have short names of their own
 /// (`C:\Users\LONGNA~1`), which `svn` writes out for some items and not for others.
 /// It then takes one working copy for two, and fails to lock it twice.
-fn targets(root: &Path, items: &[&Change]) -> Result<Vec<u8>, CommitError> {
+pub(super) fn targets(root: &Path, items: &[&Change]) -> Result<Vec<u8>, CommitError> {
     let mut list = Vec::new();
     for item in items {
         let line = names::readable_in(root, Path::new(&item.path))
@@ -488,7 +488,7 @@ fn targets(root: &Path, items: &[&Change]) -> Result<Vec<u8>, CommitError> {
 }
 
 /// A temporary file only this user can read. It goes when it is dropped.
-fn file(content: &[u8]) -> io::Result<NamedTempFile> {
+pub(super) fn file(content: &[u8]) -> io::Result<NamedTempFile> {
     let mut file = tempfile::Builder::new().prefix("selene-").tempfile()?;
     file.write_all(content)?;
     file.flush()?;
@@ -496,7 +496,7 @@ fn file(content: &[u8]) -> io::Result<NamedTempFile> {
 }
 
 /// The path of a temporary file as an option's value, which takes no `@`.
-fn option(path: &Path) -> Result<std::path::PathBuf, CommitError> {
+pub(super) fn option(path: &Path) -> Result<std::path::PathBuf, CommitError> {
     names::readable(path)
         .ok_or_else(|| CommitError::new(CommitProblem::Name, path.display().to_string()))
 }

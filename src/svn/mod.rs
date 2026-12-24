@@ -10,6 +10,7 @@ mod files;
 mod names;
 mod old_texts;
 mod plan;
+mod revert;
 mod stamp;
 mod update;
 mod xml;
@@ -27,6 +28,7 @@ pub use conflict::{
     has_markers,
 };
 pub use plan::{Plan, find, is_in};
+pub use revert::{RevertError, RevertProblem, Reverted, Seen, Swap, covered};
 pub use update::{
     Incoming, IncomingItem, Meets, UpdateError, UpdateProblem, UpdateProgress, Updated,
 };
@@ -97,6 +99,32 @@ pub trait SvnBackend: Send + Sync {
         resolution: &Resolution,
         kept: &Path,
     ) -> Result<PathBuf, ResolveError>;
+    /// Takes back `items`, which are what [`covered`] gives for the change at `path`,
+    /// unless anything changed since they were listed and `seen` was taken. What it
+    /// overwrites or removes goes to a new folder in `kept` first.
+    ///
+    /// Like the next two, it takes no [`Cancel`]: ending `svn` halfway can leave the
+    /// working copy locked, with the rest still to be done by the next cleanup.
+    fn revert(
+        &self,
+        root: &Path,
+        path: &str,
+        items: &[Change],
+        seen: &Seen,
+        kept: &Path,
+    ) -> Result<Reverted, RevertError>;
+    /// Puts lines of the `old` text back in the file of `change`, unless one of the two
+    /// texts is no longer what was shown. Every other byte stays.
+    fn revert_lines(
+        &self,
+        root: &Path,
+        change: &Change,
+        shown: (&str, &str),
+        swaps: &[Swap],
+        kept: &Path,
+    ) -> Result<Reverted, RevertError>;
+    /// Brings back what was `reverted`, unless it changed after that.
+    fn undo(&self, root: &Path, reverted: &Reverted) -> Result<(), RevertError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -181,6 +209,11 @@ impl ChangeKind {
             ChangeKind::Incomplete => "Incomplete",
             ChangeKind::Properties => "Properties changed",
         }
+    }
+
+    /// Whether Selene can take it back.
+    pub fn can_revert(self) -> bool {
+        self.can_commit() && self != ChangeKind::Unversioned
     }
 
     pub fn can_commit(self) -> bool {
