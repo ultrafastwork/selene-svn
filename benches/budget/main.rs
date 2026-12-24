@@ -46,11 +46,11 @@ mod budget {
     const CHANGED: &str = "100,000, 20,000 changed";
 
     // Where things are in Selene's window at its first size.
-    const SELECT_ALL: (i32, i32) = (24, 70);
-    const FILTER: (i32, i32) = (160, 104);
-    const FIRST_BOX: (i32, i32) = (24, 153);
-    const FIRST_ROW: (i32, i32) = (200, 153);
-    const SECOND_ROW: (i32, i32) = (200, 197);
+    const SELECT_ALL: (i32, i32) = (24, 112);
+    const FILTER: (i32, i32) = (160, 146);
+    const FIRST_BOX: (i32, i32) = (24, 196);
+    const FIRST_ROW: (i32, i32) = (200, 196);
+    const SECOND_ROW: (i32, i32) = (200, 240);
     const REFRESH: (i32, i32) = (934, 25);
     const LIST: (i32, i32) = (160, 400);
     const DIFF: (i32, i32) = (760, 400);
