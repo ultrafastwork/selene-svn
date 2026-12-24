@@ -62,6 +62,59 @@ pub fn status(input: impl BufRead, root: &Path) -> Result<Vec<Change>, SvnError>
     Ok(changes)
 }
 
+/// What `svn status --show-updates` says.
+pub struct Updates {
+    pub revision: u64,
+    /// The local changes, sorted by path.
+    pub locals: Vec<Change>,
+    /// What the server changed, sorted by path, and the revision each item has here.
+    /// A folder is among them, as modified, when anything in it is.
+    pub items: Vec<(Change, u64)>,
+    pub externals: bool,
+}
+
+/// Reads `svn status --show-updates --xml`.
+pub fn updates(input: impl BufRead, root: &Path) -> Result<Updates, SvnError> {
+    let mut reader = Reader::from_reader(input);
+    let mut buffer = Vec::new();
+    let (mut path, mut base) = (String::new(), 0);
+    let (mut locals, mut items) = (Vec::new(), Vec::new());
+    let (mut revision, mut externals) = (None, false);
+    let number = |tag: &BytesStart<'_>| {
+        Ok::<_, SvnError>(attribute(tag, "revision")?.and_then(|r| r.parse().ok()))
+    };
+    loop {
+        match reader.read_event_into(&mut buffer).map_err(bad)? {
+            Event::Start(tag) | Event::Empty(tag) => match tag.name().as_ref() {
+                "entry" => path = attribute(&tag, "path")?.unwrap_or_default(),
+                "wc-status" => {
+                    base = number(&tag)?.unwrap_or(0);
+                    externals |= attribute(&tag, "item")?.as_deref() == Some("external");
+                    locals.extend(change(&tag, &path, root)?);
+                }
+                "repos-status" => {
+                    if let Some(change) = change(&tag, &path, root)? {
+                        items.push((change, base));
+                    }
+                }
+                "against" => revision = number(&tag)?,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    locals.sort_by(|a, b| a.path.cmp(&b.path));
+    items.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+    Ok(Updates {
+        revision: revision.ok_or_else(|| bad("the list of updates ended early"))?,
+        locals,
+        items,
+        externals,
+    })
+}
+
 fn change(tag: &BytesStart<'_>, path: &str, root: &Path) -> Result<Option<Change>, SvnError> {
     let is = |name, value: &str| Ok::<_, SvnError>(attribute(tag, name)?.as_deref() == Some(value));
     let item = attribute(tag, "item")?.unwrap_or_default();
@@ -79,7 +132,7 @@ fn change(tag: &BytesStart<'_>, path: &str, root: &Path) -> Result<Option<Change
             "missing" => ChangeKind::Missing,
             "incomplete" => ChangeKind::Incomplete,
             "obstructed" => ChangeKind::Obstructed,
-            "normal" if properties => ChangeKind::Properties,
+            "normal" | "none" if properties => ChangeKind::Properties,
             _ => return Ok(None),
         }
     };

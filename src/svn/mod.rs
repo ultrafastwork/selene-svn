@@ -7,6 +7,8 @@ mod commit;
 mod decode;
 mod names;
 mod plan;
+mod stamp;
+mod update;
 mod xml;
 
 use std::{
@@ -17,7 +19,10 @@ use std::{
 pub use cancel::{Cancel, CancelOnDrop};
 pub use cli::{MIN_VERSION, SvnCli};
 pub use commit::{CommitError, CommitProblem, CommitProgress, Committed};
-pub use plan::{Plan, find};
+pub use plan::{Plan, find, is_in};
+pub use update::{
+    Incoming, IncomingItem, Meets, UpdateError, UpdateProblem, UpdateProgress, Updated,
+};
 
 /// Access to a working copy. Calls block, so run them off the UI thread.
 pub trait SvnBackend: Send + Sync {
@@ -42,6 +47,34 @@ pub trait SvnBackend: Send + Sync {
         message: &str,
         progress: &dyn Fn(CommitProgress),
     ) -> Result<Committed, CommitError>;
+    /// Asks the server what an update would bring. It changes nothing.
+    fn incoming(&self, root: &Path, cancel: &Cancel) -> Result<Incoming, UpdateError>;
+    /// Of the items that were edited here too, whether each merges without a
+    /// conflict. It changes nothing, and leaves some out when there are very many.
+    fn merges(
+        &self,
+        root: &Path,
+        incoming: &Incoming,
+        cancel: &Cancel,
+    ) -> Result<Vec<(String, bool)>, SvnError>;
+    /// Loads what the server did to the file of `item`.
+    fn incoming_diff(
+        &self,
+        root: &Path,
+        item: &IncomingItem,
+        revision: u64,
+        cancel: &Cancel,
+    ) -> Result<Diff, SvnError>;
+    /// Updates `folder`, a path from `root`, to exactly what `incoming` says.
+    /// Conflicts stay for the user, with both versions. Cancelling cleans up.
+    fn update(
+        &self,
+        root: &Path,
+        folder: &str,
+        incoming: &Incoming,
+        cancel: &Cancel,
+        progress: &dyn Fn(UpdateProgress),
+    ) -> Result<Updated, UpdateError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

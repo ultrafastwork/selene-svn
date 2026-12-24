@@ -94,7 +94,7 @@ impl CommitProblem {
     }
 
     /// Reads the codes in Subversion's error text.
-    fn of(text: &str) -> CommitProblem {
+    pub(super) fn of(text: &str) -> CommitProblem {
         let has = |codes: &[&str]| codes.iter().any(|code| text.contains(code));
         if has(&["E165001"]) {
             CommitProblem::Hook
@@ -164,7 +164,7 @@ impl fmt::Display for CommitError {
 impl std::error::Error for CommitError {}
 
 /// The part of Subversion's error text that says something.
-fn detail(problem: CommitProblem, text: &str) -> String {
+pub(super) fn detail(problem: CommitProblem, text: &str) -> String {
     let mut lines: Vec<&str> = text
         .lines()
         .map(|line| match line.split_once(": ") {

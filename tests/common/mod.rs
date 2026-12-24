@@ -124,6 +124,37 @@ impl Fixture {
         self.svn(&["commit", "-m", "other", &other.display().to_string()]);
     }
 
+    /// Someone else's working copy, up to date.
+    pub fn other(&self) -> PathBuf {
+        let other = self.temp.path().join("other");
+        self.svn(&["checkout", &self.url(), &other.display().to_string()]);
+        other
+    }
+
+    /// They commit what they did in it.
+    pub fn commit_other(&self) {
+        let other = self.temp.path().join("other").display().to_string();
+        self.svn(&["add", "--force", &other]);
+        self.svn(&["commit", "-m", "other", &other]);
+    }
+
+    /// Someone else commits `folders` new folders of 20 files each.
+    pub fn commit_many(&self, folders: usize) {
+        let seed = self.other().join("seed");
+        fs::create_dir(&seed).unwrap();
+        for at in 0..20 {
+            fs::write(seed.join(format!("{at}.txt")), "text").unwrap();
+        }
+        self.commit_other();
+        let mut command = Command::new(svn_program().with_file_name("svnmucc.exe"));
+        command.args(["--non-interactive", "-m", "many", "--root-url", &self.url()]);
+        command.arg("--config-dir").arg(&self.config);
+        for at in 0..folders {
+            command.args(["cp", "HEAD", "seed", &format!("many{at:02}")]);
+        }
+        run(&mut command);
+    }
+
     /// Makes `script` (a batch file) the repository's `name` hook.
     pub fn hook(&self, name: &str, script: &str) {
         let hook = self.repository().join("hooks").join(format!("{name}.bat"));

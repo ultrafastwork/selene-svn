@@ -1,0 +1,565 @@
+//! What an update will bring, and updating.
+
+use std::{
+    ffi::OsStr,
+    fmt,
+    io::{BufRead, BufReader, Read},
+    path::Path,
+};
+
+use super::{
+    Cancel, Change, ChangeKind, CommitProblem, Diff, SvnBackend, SvnError,
+    cli::{SvnCli, local, read_limited, target},
+    commit, names,
+    plan::find,
+    stamp::Stamp,
+    xml,
+};
+
+/// How many files are checked for whether their changes merge. Each takes a process
+/// and a question to the server.
+const MAX_CHECKS: usize = 100;
+
+/// What an update to `revision` will bring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Incoming {
+    /// The newest revision when the server was asked.
+    pub revision: u64,
+    /// Sorted by path.
+    pub items: Vec<IncomingItem>,
+    /// There are externals, which are left alone.
+    pub externals: bool,
+    stamp: Option<Stamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingItem {
+    /// What the server did, in the same words as a local change.
+    pub change: Change,
+    pub meets: Meets,
+    /// The revision it has now; 0 for a new item.
+    base: u64,
+}
+
+/// What an incoming change finds in the working copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Meets {
+    /// Nothing that is in its way.
+    Nothing,
+    /// The same item was edited here too. [`SvnCli`] can say whether they merge.
+    Edits,
+    /// It becomes a conflict.
+    Conflict,
+    /// It is in conflict already, so Subversion leaves it out.
+    Unresolved,
+}
+
+/// How far an update is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateProgress {
+    pub done: usize,
+    /// The item that was done last.
+    pub path: String,
+}
+
+/// An update that went through.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Updated {
+    pub conflicts: usize,
+    /// Items that were left out.
+    pub skipped: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateProblem {
+    Authentication,
+    Certificate,
+    Network,
+    /// The working copy is locked by another operation, or by one that was cut off.
+    WorkingCopyLocked,
+    /// The working copy is not what it was when the server was asked.
+    Changed,
+    /// `svn` can't take this name.
+    Name,
+    /// The user stopped it, and the working copy is in order.
+    Stopped,
+    /// The user stopped it, and cleaning up after it failed.
+    NotCleaned,
+    Other,
+}
+
+impl UpdateProblem {
+    /// What happened and what to do about it.
+    pub fn explanation(self) -> &'static str {
+        match self {
+            UpdateProblem::Authentication => {
+                "The server asks for a sign-in, and none that it accepts is saved. Sign in once with TortoiseSVN or svn, let it save the password, then try again."
+            }
+            UpdateProblem::Certificate => {
+                "The server's certificate can't be verified. If you trust it, open the repository once with TortoiseSVN or svn, accept the certificate permanently, then try again."
+            }
+            UpdateProblem::Network => {
+                "The server can't be reached. Check your connection, then try again."
+            }
+            UpdateProblem::WorkingCopyLocked => {
+                "The working copy is locked. If no other Subversion program is using it, run a cleanup with TortoiseSVN or svn, then try again."
+            }
+            UpdateProblem::Changed => {
+                "The working copy changed since this list was read, so nothing was updated. Check the new list, then update again."
+            }
+            UpdateProblem::Name => {
+                "svn can't read this folder's name with your Windows language settings, so nothing was updated. Update the whole working copy instead."
+            }
+            UpdateProblem::Stopped => {
+                "Stopped. What had already arrived stays, and the working copy is in order. Update again to get the rest."
+            }
+            UpdateProblem::NotCleaned => {
+                "Stopped, but the working copy is still locked. Close other Subversion programs, run a cleanup with TortoiseSVN or svn, then update again."
+            }
+            UpdateProblem::Other => "Subversion reported a problem.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateError {
+    pub problem: UpdateProblem,
+    /// Subversion's own words, or the path it is about.
+    pub detail: String,
+}
+
+impl UpdateError {
+    fn new(problem: UpdateProblem, detail: impl Into<String>) -> UpdateError {
+        UpdateError {
+            problem,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl From<SvnError> for UpdateError {
+    fn from(error: SvnError) -> UpdateError {
+        let SvnError::Failed(text) = error else {
+            return UpdateError::new(UpdateProblem::Other, error.to_string());
+        };
+        let found = CommitProblem::of(&text);
+        let problem = match found {
+            _ if text.contains("E230001") => UpdateProblem::Certificate,
+            CommitProblem::Authentication => UpdateProblem::Authentication,
+            CommitProblem::Network => UpdateProblem::Network,
+            CommitProblem::WorkingCopyLocked => UpdateProblem::WorkingCopyLocked,
+            _ => UpdateProblem::Other,
+        };
+        UpdateError::new(problem, commit::detail(found, &text))
+    }
+}
+
+impl fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}\n{}", self.problem.explanation(), self.detail)
+    }
+}
+
+impl std::error::Error for UpdateError {}
+
+pub(super) fn incoming(
+    svn: &SvnCli,
+    root: &Path,
+    cancel: &Cancel,
+) -> Result<Incoming, UpdateError> {
+    let stamp = Stamp::of(root);
+    let args = [
+        "status",
+        "--show-updates",
+        "--ignore-externals",
+        "--xml",
+        "--non-interactive",
+        ".",
+    ];
+    let found = svn.run_in(Some(root), args, cancel, |out| {
+        xml::updates(BufReader::with_capacity(64 * 1024, out), root)
+    })?;
+    let locals = found.locals;
+    let items = found
+        .items
+        .into_iter()
+        // A folder is reported when anything in it changed.
+        .filter(|(change, _)| change.kind != ChangeKind::Modified || !change.on_disk(root).is_dir())
+        .map(|(change, base)| IncomingItem {
+            meets: meets(&change, &locals),
+            change,
+            base,
+        })
+        .collect();
+    Ok(Incoming {
+        revision: found.revision,
+        items,
+        externals: found.externals,
+        stamp,
+    })
+}
+
+/// What `incoming` finds among `locals`, which are sorted by path.
+fn meets(incoming: &Change, locals: &[Change]) -> Meets {
+    use ChangeKind::*;
+    let path = incoming.path.as_str();
+    let local = |path: &str| find(locals, path).map(|at| locals[at].kind);
+    let own = local(path);
+    let folders = || path.match_indices('/').map(|(end, _)| &path[..end]);
+    if own == Some(Conflicted) || folders().any(|f| local(f) == Some(Conflicted)) {
+        return Meets::Unresolved;
+    }
+    if folders().any(|f| {
+        matches!(
+            local(f),
+            Some(Deleted | Replaced | Unversioned | Obstructed)
+        )
+    }) {
+        return Meets::Conflict;
+    }
+    match (own, incoming.kind) {
+        (Some(Deleted), Deleted) | (Some(Missing | Incomplete), _) => Meets::Nothing,
+        (Some(Unversioned), kind) if kind != Added => Meets::Nothing,
+        (Some(Modified | Properties | Added), Modified | Properties) => Meets::Edits,
+        (Some(_), _) => Meets::Conflict,
+        (None, Deleted | Replaced) => {
+            let inside = format!("{path}/");
+            let first = locals.partition_point(|c| c.path.as_str() < inside.as_str());
+            let edited = locals[first..]
+                .iter()
+                .take_while(|c| c.path.starts_with(&inside))
+                .any(|c| !matches!(c.kind, Unversioned | Missing | Incomplete));
+            if edited {
+                Meets::Conflict
+            } else {
+                Meets::Nothing
+            }
+        }
+        (None, _) => Meets::Nothing,
+    }
+}
+
+/// Which of the items edited on both sides merge without a conflict, by path. Those
+/// past [`MAX_CHECKS`] are left out.
+pub(super) fn merges(
+    svn: &SvnCli,
+    root: &Path,
+    incoming: &Incoming,
+    cancel: &Cancel,
+) -> Result<Vec<(String, bool)>, SvnError> {
+    let edited = incoming.items.iter().filter(|i| i.meets == Meets::Edits);
+    edited
+        .take(MAX_CHECKS)
+        .map(|item| {
+            // It can't take a name with an `@` as the file to merge into. Without one,
+            // it takes the file of the same name in the folder where it runs.
+            let folder = root.join(item.change.folder());
+            let source = target(&folder, item.change.file_name());
+            let range = format!("{}:{}", item.base, incoming.revision);
+            let args = [
+                OsStr::new("merge"),
+                // It changes nothing.
+                OsStr::new("--dry-run"),
+                OsStr::new("--non-interactive"),
+                OsStr::new("--ignore-ancestry"),
+                OsStr::new("--depth"),
+                OsStr::new("empty"),
+                OsStr::new("--revision"),
+                OsStr::new(&range),
+                &source,
+            ];
+            let output = svn.run_in(Some(&folder), args, cancel, read_limited)?;
+            let conflict = names::decode(&output).contains("Summary of conflicts:");
+            Ok((item.change.path.clone(), !conflict))
+        })
+        .collect()
+}
+
+/// What `item` will do to its file, without the local changes to it.
+pub(super) fn diff(
+    svn: &SvnCli,
+    root: &Path,
+    item: &IncomingItem,
+    revision: u64,
+    cancel: &Cancel,
+) -> Result<Diff, SvnError> {
+    let change = &item.change;
+    let kind = change.kind;
+    if kind == ChangeKind::Properties {
+        return svn.properties(root, &change.path, Some(revision), cancel);
+    }
+    if change.on_disk(root).is_dir() {
+        return Ok(Diff::Notice(format!("{} folder", kind.label())));
+    }
+    let old = match kind {
+        ChangeKind::Added => Ok(Vec::new()),
+        _ => svn.base(root, &change.path, cancel),
+    };
+    let new = match kind {
+        ChangeKind::Deleted => Ok(Vec::new()),
+        _ => theirs(svn, root, change, revision, cancel),
+    };
+    SvnCli::compare(kind, old, new)
+}
+
+/// The text of a file in `revision`.
+fn theirs(
+    svn: &SvnCli,
+    root: &Path,
+    change: &Change,
+    revision: u64,
+    cancel: &Cancel,
+) -> Result<Vec<u8>, SvnError> {
+    let place = if change.kind == ChangeKind::Modified {
+        target(root, &change.path)
+    } else {
+        // Its history doesn't lead there from the file that is here, if there is one.
+        url(svn, root, &change.path, revision, cancel)?.into()
+    };
+    let revision = revision.to_string();
+    let args = [
+        OsStr::new("cat"),
+        OsStr::new("--non-interactive"),
+        OsStr::new("--revision"),
+        OsStr::new(&revision),
+        &place,
+    ];
+    svn.run_in(Some(root), args, cancel, read_limited)
+}
+
+/// The URL of a path that may not be in the working copy yet, from the nearest
+/// folder that is.
+fn url(
+    svn: &SvnCli,
+    root: &Path,
+    path: &str,
+    revision: u64,
+    cancel: &Cancel,
+) -> Result<String, SvnError> {
+    let mut folder = path;
+    loop {
+        folder = folder.rsplit_once('/').map_or("", |(parent, _)| parent);
+        match svn.info(&root.join(folder), cancel) {
+            Ok(info) => {
+                let rest = path[folder.len()..].trim_start_matches('/');
+                return Ok(format!("{}/{}@{revision}", info.url, encode(rest)));
+            }
+            // It is not there, or it is something else of the same name.
+            Err(SvnError::NotAWorkingCopy(_) | SvnError::Failed(_)) if !folder.is_empty() => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// `path` with the characters a URL can't hold as `%20` and the like.
+fn encode(path: &str) -> String {
+    let mut url = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            url.push(byte.into());
+        } else {
+            url.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    url
+}
+
+/// Updates `folder` to the revision of `incoming`, and never to another one: nothing
+/// comes that was not shown.
+pub(super) fn update(
+    svn: &SvnCli,
+    root: &Path,
+    folder: &str,
+    incoming: &Incoming,
+    cancel: &Cancel,
+    progress: &dyn Fn(UpdateProgress),
+) -> Result<Updated, UpdateError> {
+    // After a commit, or an update in another client, items can be newer than that
+    // revision. This would take them back to it.
+    if incoming.stamp.is_none() || Stamp::of(root) != incoming.stamp {
+        return Err(UpdateError::new(UpdateProblem::Changed, ""));
+    }
+    let path = if folder == "." {
+        ".".into()
+    } else {
+        let readable = local(root, folder);
+        if readable.to_str().and_then(names::encode).is_none() {
+            return Err(UpdateError::new(UpdateProblem::Name, folder));
+        }
+        target(root, folder)
+    };
+    let revision = incoming.revision.to_string();
+    let mut args = vec![
+        OsStr::new("update"),
+        OsStr::new("--non-interactive"),
+        // Both versions of a conflict are kept, and nobody's is chosen.
+        OsStr::new("--accept"),
+        OsStr::new("postpone"),
+        OsStr::new("--ignore-externals"),
+        OsStr::new("--revision"),
+        OsStr::new(&revision),
+    ];
+    if !root.join(folder).exists() {
+        args.push(OsStr::new("--parents"));
+    }
+    args.push(&path);
+    let result = svn.run_in(Some(root), args, cancel, |out| read(out, progress));
+    match result {
+        Err(SvnError::Cancelled) => Err(stopped(svn, root)),
+        result => Ok(result?),
+    }
+}
+
+/// Ending `svn` leaves the working copy locked, with its last steps in a list.
+/// Cleaning up does them and unlocks it.
+fn stopped(svn: &SvnCli, root: &Path) -> UpdateError {
+    let args = ["cleanup", "--non-interactive", "."];
+    match svn.run_in(Some(root), args, &Cancel::default(), read_limited) {
+        Ok(_) => UpdateError::new(UpdateProblem::Stopped, ""),
+        Err(error) => UpdateError::new(UpdateProblem::NotCleaned, error.to_string()),
+    }
+}
+
+/// Reads `svn update`'s output as it comes.
+fn read(out: &mut dyn Read, progress: &dyn Fn(UpdateProgress)) -> Result<Updated, SvnError> {
+    let mut out = BufReader::new(out);
+    let mut updated = Updated::default();
+    let mut done = 0;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let length = out
+            .read_until(b'\n', &mut line)
+            .map_err(|e| SvnError::Io(e.to_string()))?;
+        if length == 0 {
+            return Ok(updated);
+        }
+        if let Some(path) = item(&line) {
+            done += 1;
+            let path = names::decode(path).trim_end().replace('\\', "/");
+            progress(UpdateProgress { done, path });
+            continue;
+        }
+        let text = String::from_utf8_lossy(&line);
+        if let Some((what, count)) = text.trim().split_once(": ") {
+            let count: Option<usize> = count.split(' ').next().and_then(|c| c.parse().ok());
+            match (what, count) {
+                ("Text conflicts" | "Property conflicts" | "Tree conflicts", Some(count)) => {
+                    updated.conflicts += count;
+                }
+                ("Skipped paths", Some(count)) => updated.skipped += count,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The path in a line such as `U    src/main.rs`, whose first four letters say what
+/// happened to the text, the properties, the lock and the tree.
+fn item(line: &[u8]) -> Option<&[u8]> {
+    let (letters, rest) = line.split_at_checked(4)?;
+    let path = rest.strip_prefix(b" ")?;
+    let known = letters.iter().all(|l| b" ADUCGERB".contains(l));
+    (known && letters != b"    ").then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    fn change(path: &str, kind: ChangeKind) -> Change {
+        Change {
+            path: path.to_owned(),
+            kind,
+            ..Change::default()
+        }
+    }
+
+    #[test]
+    fn what_is_in_the_way_is_known_before() {
+        use ChangeKind::*;
+        let locals = [
+            change("both.txt", Modified),
+            change("fight", Conflicted),
+            change("gone", Deleted),
+            change("lost.txt", Missing),
+            change("mine.txt", Unversioned),
+            change("old/edited.txt", Modified),
+            change("older/note.txt", Unversioned),
+        ];
+        for (path, kind, expected) in [
+            ("both.txt", Modified, Meets::Edits),
+            ("both.txt", Deleted, Meets::Conflict),
+            ("fight/a.txt", Modified, Meets::Unresolved),
+            ("gone", Deleted, Meets::Nothing),
+            ("gone/a.txt", Modified, Meets::Conflict),
+            ("lost.txt", Modified, Meets::Nothing),
+            ("mine.txt", Added, Meets::Conflict),
+            ("old", Deleted, Meets::Conflict),
+            // An unversioned file stays where it is.
+            ("older", Deleted, Meets::Nothing),
+            ("other.txt", Modified, Meets::Nothing),
+        ] {
+            assert_eq!(
+                meets(&change(path, kind), &locals),
+                expected,
+                "{path} {kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn output_is_counted() {
+        let output = "Updating '.':\r\nRestored 'miss.txt'\r\nU    a.txt\r\n   C gone\r\n\
+            C    src\\b c.txt\r\n UU  dir\r\nSkipped 'x' -- Node remains in conflict\r\n\
+            Updated to revision 2.\r\nSummary of conflicts:\r\n  Text conflicts: 1\r\n  \
+            Tree conflicts: 2 remaining (and 1 resolved)\r\n  Skipped paths: 1\r\n";
+        let seen = RefCell::new(Vec::new());
+        let updated = read(&mut output.as_bytes(), &|p| {
+            seen.borrow_mut().push((p.done, p.path));
+        })
+        .unwrap();
+        assert_eq!(
+            updated,
+            Updated {
+                conflicts: 3,
+                skipped: 1
+            }
+        );
+        let expected = ["a.txt", "gone", "src/b c.txt", "dir"];
+        let expected: Vec<_> = (1..).zip(expected.map(str::to_owned)).collect();
+        assert_eq!(seen.into_inner(), expected);
+    }
+
+    #[test]
+    fn errors_say_what_to_do() {
+        let problem = |text: &str| UpdateError::from(SvnError::Failed(text.to_owned())).problem;
+        assert_eq!(
+            problem(
+                "E170013: Unable to connect to a repository\nE230001: Server SSL certificate verification failed"
+            ),
+            UpdateProblem::Certificate
+        );
+        assert_eq!(
+            problem(
+                "E170013: Unable to connect to a repository\nE215004: No more credentials or we tried too many times."
+            ),
+            UpdateProblem::Authentication
+        );
+        assert_eq!(
+            problem("E170013: Unable to connect to a repository\nE730061: refused"),
+            UpdateProblem::Network
+        );
+        assert_eq!(
+            problem("E155004: Working copy locked"),
+            UpdateProblem::WorkingCopyLocked
+        );
+    }
+
+    #[test]
+    fn urls_hold_any_name() {
+        assert_eq!(encode("a b/icon@2x é.txt"), "a%20b/icon%402x%20%C3%A9.txt");
+    }
+}

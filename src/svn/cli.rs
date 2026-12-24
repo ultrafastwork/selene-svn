@@ -11,8 +11,9 @@ use std::{
 };
 
 use super::{
-    Cancel, Change, ChangeKind, CommitError, CommitProgress, Committed, Diff, SvnBackend, SvnError,
-    Version, WorkingCopy, commit, decode, names, xml,
+    Cancel, Change, ChangeKind, CommitError, CommitProgress, Committed, Diff, Incoming,
+    IncomingItem, SvnBackend, SvnError, UpdateError, UpdateProgress, Updated, Version, WorkingCopy,
+    commit, decode, names, update, xml,
 };
 
 /// The oldest client Selene runs: the first without CVE-2024-45720 (argument
@@ -171,7 +172,12 @@ impl SvnCli {
     }
 
     /// The committed text of a file, as it was before the local change.
-    fn base(&self, root: &Path, path: &str, cancel: &Cancel) -> Result<Vec<u8>, SvnError> {
+    pub(super) fn base(
+        &self,
+        root: &Path,
+        path: &str,
+        cancel: &Cancel,
+    ) -> Result<Vec<u8>, SvnError> {
         let args = [
             OsStr::new("cat"),
             OsStr::new("--non-interactive"),
@@ -182,8 +188,16 @@ impl SvnCli {
         self.run_in(Some(root), args, cancel, read_limited)
     }
 
-    fn properties(&self, root: &Path, path: &str, cancel: &Cancel) -> Result<Diff, SvnError> {
+    /// How the properties changed: here, or on the server up to `revision`.
+    pub(super) fn properties(
+        &self,
+        root: &Path,
+        path: &str,
+        revision: Option<u64>,
+        cancel: &Cancel,
+    ) -> Result<Diff, SvnError> {
         let path = local(root, path);
+        let range = revision.map_or("BASE".to_owned(), |to| format!("BASE:{to}"));
         let args = [
             OsStr::new("diff"),
             OsStr::new("--non-interactive"),
@@ -192,6 +206,8 @@ impl SvnCli {
             OsStr::new("--properties-only"),
             OsStr::new("--depth"),
             OsStr::new("empty"),
+            OsStr::new("--revision"),
+            OsStr::new(&range),
             // Unlike the other commands, `diff` takes a local path as it is.
             path.as_os_str(),
         ];
@@ -206,6 +222,31 @@ impl SvnCli {
                 .map_or(text.as_str(), |(_, changes)| changes)
                 .to_owned(),
         ))
+    }
+
+    /// The diff of two texts that were read, or why there is none.
+    pub(super) fn compare(
+        kind: ChangeKind,
+        old: Result<Vec<u8>, SvnError>,
+        new: Result<Vec<u8>, SvnError>,
+    ) -> Result<Diff, SvnError> {
+        let (old, new) = match (old, new) {
+            (Ok(old), Ok(new)) => (old, new),
+            (Err(SvnError::TooLarge), _) | (_, Err(SvnError::TooLarge)) => {
+                return Ok(Diff::Notice(SvnError::TooLarge.to_string()));
+            }
+            // E195007 / E200009: a folder has no text.
+            (Err(SvnError::Failed(message)), _) | (_, Err(SvnError::Failed(message)))
+                if message.contains("195007") =>
+            {
+                return Ok(Diff::Notice(format!("{} folder", kind.label())));
+            }
+            (Err(error), _) | (_, Err(error)) => return Err(error),
+        };
+        Ok(match (decode::text(old), decode::text(new)) {
+            (Some(old), Some(new)) => Diff::Text { old, new },
+            _ => Diff::Notice("Binary file".to_owned()),
+        })
     }
 }
 
@@ -240,7 +281,7 @@ impl SvnBackend for SvnCli {
     fn diff(&self, root: &Path, change: &Change, cancel: &Cancel) -> Result<Diff, SvnError> {
         let path = change.on_disk(root);
         if change.kind == ChangeKind::Properties {
-            return self.properties(root, &change.path, cancel);
+            return self.properties(root, &change.path, None, cancel);
         }
         if path.is_dir() {
             return Ok(Diff::Notice(format!("{} folder", change.kind.label())));
@@ -259,21 +300,7 @@ impl SvnBackend for SvnCli {
             ChangeKind::Deleted | ChangeKind::Missing => Ok(Vec::new()),
             _ => read_file(&path),
         };
-        let (old, new) = match (old, new) {
-            (Ok(old), Ok(new)) => (old, new),
-            (Err(SvnError::TooLarge), _) | (_, Err(SvnError::TooLarge)) => {
-                return Ok(Diff::Notice(SvnError::TooLarge.to_string()));
-            }
-            // E195007 / E200009: a folder has no text.
-            (Err(SvnError::Failed(message)), _) if message.contains("195007") => {
-                return Ok(Diff::Notice(format!("{} folder", change.kind.label())));
-            }
-            (Err(error), _) | (_, Err(error)) => return Err(error),
-        };
-        Ok(match (decode::text(old), decode::text(new)) {
-            (Some(old), Some(new)) => Diff::Text { old, new },
-            _ => Diff::Notice("Binary file".to_owned()),
-        })
+        SvnCli::compare(change.kind, old, new)
     }
 
     fn commit(
@@ -284,6 +311,40 @@ impl SvnBackend for SvnCli {
         progress: &dyn Fn(CommitProgress),
     ) -> Result<Committed, CommitError> {
         commit::commit(self, root, ticked, message, progress)
+    }
+
+    fn incoming(&self, root: &Path, cancel: &Cancel) -> Result<Incoming, UpdateError> {
+        update::incoming(self, root, cancel)
+    }
+
+    fn merges(
+        &self,
+        root: &Path,
+        incoming: &Incoming,
+        cancel: &Cancel,
+    ) -> Result<Vec<(String, bool)>, SvnError> {
+        update::merges(self, root, incoming, cancel)
+    }
+
+    fn incoming_diff(
+        &self,
+        root: &Path,
+        item: &IncomingItem,
+        revision: u64,
+        cancel: &Cancel,
+    ) -> Result<Diff, SvnError> {
+        update::diff(self, root, item, revision, cancel)
+    }
+
+    fn update(
+        &self,
+        root: &Path,
+        folder: &str,
+        incoming: &Incoming,
+        cancel: &Cancel,
+        progress: &dyn Fn(UpdateProgress),
+    ) -> Result<Updated, UpdateError> {
+        update::update(self, root, folder, incoming, cancel, progress)
     }
 }
 
@@ -312,7 +373,7 @@ fn installed() -> Vec<PathBuf> {
 
 /// `path`, from `root`, for `svn` running there. The `./` keeps a name such as
 /// `-r` from being read as an option.
-fn local(root: &Path, path: &str) -> PathBuf {
+pub(super) fn local(root: &Path, path: &str) -> PathBuf {
     let path = Path::new(path);
     let readable = names::readable_in(root, path);
     Path::new(".").join(readable.as_deref().unwrap_or(path))
@@ -320,7 +381,7 @@ fn local(root: &Path, path: &str) -> PathBuf {
 
 /// [`local`] with an empty peg revision, the `@` at the end. Without it a name such
 /// as `icon@2x.png` would be read as `icon` at revision `2x`.
-fn target(root: &Path, path: &str) -> OsString {
+pub(super) fn target(root: &Path, path: &str) -> OsString {
     let mut target = local(root, path).into_os_string();
     target.push("@");
     target
@@ -339,7 +400,7 @@ fn read_error(error: io::Error) -> SvnError {
     SvnError::Io(error.to_string())
 }
 
-fn read_limited(input: &mut dyn Read) -> Result<Vec<u8>, SvnError> {
+pub(super) fn read_limited(input: &mut dyn Read) -> Result<Vec<u8>, SvnError> {
     let mut bytes = Vec::new();
     input
         .take(MAX_FILE + 1)
