@@ -1,0 +1,245 @@
+//! Subversion access. The UI only knows [`SvnBackend`]; [`SvnCli`] implements
+//! it by running the official `svn` client.
+
+mod cancel;
+mod cli;
+mod commit;
+mod decode;
+mod names;
+mod plan;
+mod xml;
+
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
+
+pub use cancel::{Cancel, CancelOnDrop};
+pub use cli::{MIN_VERSION, SvnCli};
+pub use commit::{CommitError, CommitProblem, CommitProgress, Committed};
+pub use plan::{Plan, find};
+
+/// Access to a working copy. Calls block, so run them off the UI thread.
+pub trait SvnBackend: Send + Sync {
+    /// The client's version, for display.
+    fn version(&self) -> Version;
+    /// Describes the working copy that `path` is in.
+    fn info(&self, path: &Path, cancel: &Cancel) -> Result<WorkingCopy, SvnError>;
+    /// Lists the local changes under `root`, sorted by path.
+    fn status(&self, root: &Path, cancel: &Cancel) -> Result<Vec<Change>, SvnError>;
+    /// Loads what `change` did to its file.
+    fn diff(&self, root: &Path, change: &Change, cancel: &Cancel) -> Result<Diff, SvnError>;
+    /// Commits exactly the `ticked` changes under `root`, and what [`Plan`] says
+    /// they require. Unversioned ones are added first (a folder with all that is
+    /// in it), and missing ones deleted.
+    ///
+    /// It takes no [`Cancel`]: ending `svn` during a commit can leave the working
+    /// copy locked, or the commit done with nobody knowing.
+    fn commit(
+        &self,
+        root: &Path,
+        ticked: &[Change],
+        message: &str,
+        progress: &dyn Fn(CommitProgress),
+    ) -> Result<Committed, CommitError>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(pub u32, pub u32, pub u32);
+
+impl Version {
+    /// Reads the leading `major.minor.patch` of `svn --version --quiet`.
+    pub fn parse(text: &str) -> Option<Version> {
+        let mut parts = text.trim().splitn(3, '.').map(|part| {
+            let digits = part
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(part.len());
+            part[..digits].parse().ok()
+        });
+        Some(Version(parts.next()??, parts.next()??, parts.next()??))
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkingCopy {
+    /// The folder that was opened.
+    pub path: PathBuf,
+    pub url: String,
+    /// The URL from the repository's root, such as `^/trunk`.
+    pub relative_url: String,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ChangeKind {
+    #[default]
+    Modified,
+    Added,
+    Deleted,
+    Replaced,
+    Conflicted,
+    Unversioned,
+    Missing,
+    Obstructed,
+    /// A folder whose update or checkout was interrupted. Subversion marks it as it
+    /// marks a missing one, but deleting it would delete it for everybody.
+    Incomplete,
+    /// Only the properties changed.
+    Properties,
+}
+
+impl ChangeKind {
+    /// The letter `svn status` shows.
+    pub fn letter(self) -> &'static str {
+        match self {
+            ChangeKind::Modified => "M",
+            ChangeKind::Added => "A",
+            ChangeKind::Deleted => "D",
+            ChangeKind::Replaced => "R",
+            ChangeKind::Conflicted => "C",
+            ChangeKind::Unversioned => "?",
+            ChangeKind::Missing | ChangeKind::Incomplete => "!",
+            ChangeKind::Obstructed => "~",
+            ChangeKind::Properties => "P",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ChangeKind::Modified => "Modified",
+            ChangeKind::Added => "Added",
+            ChangeKind::Deleted => "Deleted",
+            ChangeKind::Replaced => "Replaced",
+            ChangeKind::Conflicted => "Conflicted",
+            ChangeKind::Unversioned => "Unversioned",
+            ChangeKind::Missing => "Missing",
+            ChangeKind::Obstructed => "Obstructed",
+            ChangeKind::Incomplete => "Incomplete",
+            ChangeKind::Properties => "Properties changed",
+        }
+    }
+
+    pub fn can_commit(self) -> bool {
+        !matches!(
+            self,
+            ChangeKind::Conflicted | ChangeKind::Obstructed | ChangeKind::Incomplete
+        )
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Change {
+    /// The path from the opened folder, with `/` separators; `.` is the folder.
+    pub path: String,
+    pub kind: ChangeKind,
+    /// The properties changed too.
+    pub properties: bool,
+    /// Added with history (a copy or a move).
+    pub copied: bool,
+    /// Where a moved item was, and where it is now.
+    pub moved_from: Option<Box<str>>,
+    pub moved_to: Option<Box<str>>,
+}
+
+impl Change {
+    pub fn file_name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+
+    /// The folder part of the path; empty at the top.
+    pub fn folder(&self) -> &str {
+        self.path.rsplit_once('/').map_or("", |(folder, _)| folder)
+    }
+
+    pub fn on_disk(&self, root: &Path) -> PathBuf {
+        if self.path == "." {
+            root.to_path_buf()
+        } else {
+            root.join(&self.path)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Diff {
+    Text {
+        old: String,
+        new: String,
+    },
+    /// `svn diff --properties-only`, as Subversion writes it.
+    Properties(String),
+    /// Why there is no text to show.
+    Notice(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SvnError {
+    ClientMissing,
+    ClientTooOld(Version),
+    NotAWorkingCopy(PathBuf),
+    Cancelled,
+    TooLarge,
+    /// Subversion reported an error.
+    Failed(String),
+    Io(String),
+    BadOutput(String),
+}
+
+impl fmt::Display for SvnError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SvnError::ClientMissing => write!(
+                f,
+                "svn.exe was not found. Run the TortoiseSVN installer again, choose Modify, and turn on \"command line client tools\"."
+            ),
+            SvnError::ClientTooOld(found) => write!(
+                f,
+                "Subversion {found} has known security problems. Install {MIN_VERSION} or later."
+            ),
+            SvnError::NotAWorkingCopy(path) => {
+                write!(f, "{} is not a Subversion working copy.", path.display())
+            }
+            SvnError::Cancelled => write!(f, "Cancelled."),
+            SvnError::TooLarge => write!(f, "This file is too large to compare here."),
+            SvnError::Failed(message) => write!(f, "{message}"),
+            SvnError::Io(message) => write!(f, "Could not run Subversion: {message}"),
+            SvnError::BadOutput(message) => {
+                write!(f, "Could not read Subversion's output: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SvnError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_parse_and_order() {
+        assert_eq!(Version::parse("1.15.0\r\n"), Some(Version(1, 15, 0)));
+        assert_eq!(Version::parse("1.14.5-SlikSvn"), Some(Version(1, 14, 5)));
+        assert_eq!(Version::parse("1.14"), None);
+        assert_eq!(Version::parse("svn"), None);
+        assert!(Version(1, 9, 12) < Version(1, 14, 0));
+    }
+
+    #[test]
+    fn paths_split_into_name_and_folder() {
+        let change = |path: &str| Change {
+            path: path.into(),
+            ..Change::default()
+        };
+        assert_eq!(change("src/ui/app.rs").file_name(), "app.rs");
+        assert_eq!(change("src/ui/app.rs").folder(), "src/ui");
+        assert_eq!(change("app.rs").folder(), "");
+        assert_eq!(change(".").on_disk(Path::new("root")), Path::new("root"));
+    }
+}

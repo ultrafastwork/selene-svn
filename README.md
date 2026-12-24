@@ -1,0 +1,68 @@
+# Selene
+
+A fast, native Subversion client, written in Rust with [NSH](https://nsh.dev). There is no web view and no JavaScript engine.
+
+It opens a working copy, lists the local changes, shows their diffs and commits the ones you choose. It can't update, revert or show the log yet; see the [roadmap](ROADMAP.md).
+
+## Requirements
+
+- Rust 1.100 or later, with the Visual Studio C++ build tools
+- The `svn` command-line client, 1.14.5 or later (1.15 recommended)
+
+TortoiseSVN's installer includes `svn.exe`, but leaves it out by default. Run the installer again, choose **Modify**, and turn on **command line client tools**.
+
+Selene uses the newest client it finds on `PATH` or in the TortoiseSVN and SlikSVN folders. Set `SELENE_SVN` to use a specific one. It refuses clients older than 1.14.5, which have known vulnerabilities.
+
+## Run
+
+```powershell
+cargo run --release
+```
+
+Pass a folder to open it directly: `cargo run --release -- D:\work\project`.
+
+## Commit
+
+Tick the changes to commit, write a message, and press **Commit** or Ctrl+Enter.
+
+- Only the ticked changes are committed. A new parent folder or the other half of a move is included when Subversion needs it, and Selene says so first.
+- Ticked unversioned files are added, and ticked missing files are deleted. An unversioned folder is added with everything in it, except ignored files.
+- A copied folder is always committed whole, because Subversion can't commit part of a copy.
+- Conflicted and obstructed items can't be ticked.
+- If a commit fails, the message and the ticks stay. Files it had already added stay added.
+- A running commit can't be cancelled, and the window stays open until it ends.
+
+Selene has no login dialog. It uses the credentials Subversion has saved, so if a server asks for a login, sign in once with TortoiseSVN or `svn` first.
+
+`svn.exe` reads file names in the Windows code page. Selene works around this for files that exist, but it can't commit a deleted or missing file whose name has characters outside that code page. It says so and changes nothing. Turning on **Use Unicode UTF-8 for worldwide language support** in Windows' region settings should remove the limit.
+
+## Test
+
+```powershell
+cargo test
+```
+
+The tests make real repositories, so they need `svn.exe` and `svnadmin.exe` from the same folder.
+
+## Dependencies
+
+Dependencies stay on their latest versions and free of known vulnerabilities. Before a release:
+
+```powershell
+cargo update
+cargo audit
+```
+
+Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default features bring in the JavaScript engine, and with it a crate that has a known vulnerability.
+
+## Layout
+
+| Path | What it holds |
+|---|---|
+| `src/svn/` | The `SvnBackend` trait, and `SvnCli`, which runs `svn` and reads its XML as a stream |
+| `src/svn/plan.rs` | What has to be added, deleted and committed for the ticked changes |
+| `src/svn/commit.rs` | Committing, and its errors in plain words |
+| `src/svn/names.rs` | File names in a form `svn.exe` can read |
+| `src/ui/` | The window, the list of changes, the commit panel and the diff |
+| `src/recent.rs` | The folder to open at the start |
+| `tests/` | The backend, committing and the UI, all against real working copies |

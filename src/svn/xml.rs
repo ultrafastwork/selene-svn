@@ -1,0 +1,243 @@
+//! Reading `svn --xml` output as a stream.
+
+use std::{
+    io::BufRead,
+    path::{Path, PathBuf},
+};
+
+use quick_xml::{
+    XmlVersion,
+    events::{BytesStart, Event},
+    reader::Reader,
+};
+
+use super::{Change, ChangeKind, SvnError, WorkingCopy};
+
+fn bad(error: impl std::fmt::Display) -> SvnError {
+    SvnError::BadOutput(error.to_string())
+}
+
+fn attribute(tag: &BytesStart<'_>, name: &str) -> Result<Option<String>, SvnError> {
+    match tag.try_get_attribute(name).map_err(bad)? {
+        Some(value) => {
+            let value = value
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(bad)?;
+            Ok(Some(value.into_owned()))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Reads `svn status --xml`, keeping only what changed.
+pub fn status(input: impl BufRead, root: &Path) -> Result<Vec<Change>, SvnError> {
+    let mut reader = Reader::from_reader(input);
+    let mut buffer = Vec::new();
+    let mut changes = Vec::new();
+    let mut path = None;
+    let mut finished = false;
+    loop {
+        match reader.read_event_into(&mut buffer).map_err(bad)? {
+            Event::Start(tag) | Event::Empty(tag) => match tag.name().as_ref() {
+                "entry" => path = attribute(&tag, "path")?,
+                "wc-status" => {
+                    if let Some(path) = path.take()
+                        && let Some(change) = change(&tag, &path, root)?
+                    {
+                        changes.push(change);
+                    }
+                }
+                _ => {}
+            },
+            Event::End(tag) if tag.name().as_ref() == "status" => finished = true,
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    if !finished {
+        return Err(bad("the status list ended early"));
+    }
+    changes.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(changes)
+}
+
+fn change(tag: &BytesStart<'_>, path: &str, root: &Path) -> Result<Option<Change>, SvnError> {
+    let is = |name, value: &str| Ok::<_, SvnError>(attribute(tag, name)?.as_deref() == Some(value));
+    let item = attribute(tag, "item")?.unwrap_or_default();
+    let props = attribute(tag, "props")?.unwrap_or_default();
+    let properties = matches!(props.as_str(), "modified" | "conflicted");
+    let kind = if is("tree-conflicted", "true")? || item == "conflicted" || props == "conflicted" {
+        ChangeKind::Conflicted
+    } else {
+        match item.as_str() {
+            "modified" | "merged" => ChangeKind::Modified,
+            "added" => ChangeKind::Added,
+            "deleted" => ChangeKind::Deleted,
+            "replaced" => ChangeKind::Replaced,
+            "unversioned" => ChangeKind::Unversioned,
+            "missing" => ChangeKind::Missing,
+            "incomplete" => ChangeKind::Incomplete,
+            "obstructed" => ChangeKind::Obstructed,
+            "normal" if properties => ChangeKind::Properties,
+            _ => return Ok(None),
+        }
+    };
+    let moved = |name| {
+        Ok::<_, SvnError>(attribute(tag, name)?.map(|path| relative(&path, root).into_boxed_str()))
+    };
+    Ok(Some(Change {
+        path: relative(path, root),
+        kind,
+        properties,
+        copied: is("copied", "true")?,
+        moved_from: moved("moved-from")?,
+        moved_to: moved("moved-to")?,
+    }))
+}
+
+/// `path` from `root`, as [`Change::path`] holds it.
+fn relative(path: &str, root: &Path) -> String {
+    let relative = Path::new(path)
+        .strip_prefix(root)
+        .unwrap_or(Path::new(path));
+    let relative = relative.to_string_lossy().replace('\\', "/");
+    if relative.is_empty() {
+        ".".to_owned()
+    } else {
+        relative
+    }
+}
+
+/// Reads `svn info --xml` of one path.
+pub fn info(input: impl BufRead, path: &Path) -> Result<WorkingCopy, SvnError> {
+    let mut reader = Reader::from_reader(input);
+    let mut buffer = Vec::new();
+    let mut found = WorkingCopy {
+        path: PathBuf::from(path),
+        ..WorkingCopy::default()
+    };
+    let mut text = String::new();
+    loop {
+        match reader.read_event_into(&mut buffer).map_err(bad)? {
+            Event::Start(tag) => {
+                text.clear();
+                if tag.name().as_ref() == "entry" {
+                    found.revision = attribute(&tag, "revision")?.unwrap_or_default();
+                }
+            }
+            Event::Text(part) => text.push_str(&part),
+            // Entities such as `&amp;` arrive as events of their own.
+            Event::GeneralRef(entity) => {
+                if let Some(c) = entity.resolve_char_ref().map_err(bad)? {
+                    text.push(c);
+                } else {
+                    let value = quick_xml::escape::resolve_predefined_entity(&entity)
+                        .ok_or_else(|| bad(format!("unknown entity {}", &*entity)))?;
+                    text.push_str(value);
+                }
+            }
+            Event::End(tag) => match tag.name().as_ref() {
+                "url" => found.url = std::mem::take(&mut text),
+                "relative-url" => found.relative_url = std::mem::take(&mut text),
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    if found.url.is_empty() {
+        return Err(bad("the working copy has no URL"));
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOT: &str = "wc";
+
+    fn entry(path: &str, attributes: &str) -> String {
+        format!(r#"<entry path="{path}"><wc-status {attributes}/></entry>"#)
+    }
+
+    fn read(entries: &str) -> Vec<Change> {
+        let xml = format!(
+            r#"<?xml version="1.0"?><status><target path="wc">{entries}</target></status>"#
+        );
+        status(xml.as_bytes(), Path::new(ROOT)).unwrap()
+    }
+
+    #[test]
+    fn keeps_only_changes_sorted_by_path() {
+        let entries = [
+            entry("wc/z.txt", r#"item="modified" props="none""#),
+            entry("wc/same.txt", r#"item="normal" props="none""#),
+            entry("wc/lib", r#"item="external" props="none""#),
+            entry("wc/a.txt", r#"item="unversioned" props="none""#),
+            entry("wc", r#"item="normal" props="modified""#),
+        ]
+        .concat();
+        let found: Vec<_> = read(&entries)
+            .into_iter()
+            .map(|c| (c.path, c.kind))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (".".to_owned(), ChangeKind::Properties),
+                ("a.txt".to_owned(), ChangeKind::Unversioned),
+                ("z.txt".to_owned(), ChangeKind::Modified),
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_flags_and_escaped_paths() {
+        let entries = [
+            entry(
+                "wc/a &amp; b.txt",
+                r#"item="added" props="modified" copied="true""#,
+            ),
+            entry(
+                "wc/tree",
+                r#"item="normal" props="none" tree-conflicted="true""#,
+            ),
+            entry(
+                "wc/was.txt",
+                r#"item="deleted" props="none" moved-to="wc/in/is.txt""#,
+            ),
+            entry("wc/half", r#"item="incomplete" props="none""#),
+        ]
+        .concat();
+        let found = read(&entries);
+        assert_eq!(found[0].path, "a & b.txt");
+        assert!(found[0].copied && found[0].properties);
+        // An interrupted update is not a deletion.
+        assert_eq!(found[1].kind, ChangeKind::Incomplete);
+        assert!(!found[1].kind.can_commit());
+        assert_eq!(found[2].kind, ChangeKind::Conflicted);
+        assert_eq!(found[3].moved_to.as_deref(), Some("in/is.txt"));
+    }
+
+    #[test]
+    fn a_truncated_list_is_an_error() {
+        let xml = r#"<status><target path="wc"><entry path="wc/a"><wc-status item="modified" props="none"/></entry>"#;
+        assert!(matches!(
+            status(xml.as_bytes(), Path::new(ROOT)),
+            Err(SvnError::BadOutput(_))
+        ));
+    }
+
+    #[test]
+    fn info_joins_entities_in_text() {
+        let xml = r#"<info><entry kind="dir" path="." revision="42"><url>https://h/a&amp;b&#38;c</url>
+            <relative-url>^/trunk</relative-url><commit revision="40"/></entry></info>"#;
+        let found = info(xml.as_bytes(), Path::new(ROOT)).unwrap();
+        assert_eq!(found.url, "https://h/a&b&c");
+        assert_eq!(found.relative_url, "^/trunk");
+        assert_eq!(found.revision, "42");
+    }
+}

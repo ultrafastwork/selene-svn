@@ -1,0 +1,40 @@
+[package]
+name = "selene-svn"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+repository = "https://github.com/ultrafastwork/selene-svn"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.10.1"
+# `editor` and `highlight` are what `DiffView` needs. The other default features
+# are left out, and so are the platforms' `net` and `svg`: Selene uses none.
+nsh-base = { version = "0.10.1", default-features = false, features = ["editor", "highlight"] }
+env_logger = "0.11.13"
+log = "0.4.35"
+quick-xml = "0.43.0"
+tempfile = "3.27.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "0.10.1", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "0.10.1", default-features = false }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "0.10.1", default-features = false }
+# The system code page and short file names, for svn.exe.
+windows-sys = { version = "0.101.0", features = ["Win32_Globalization", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+# Its default features are the JavaScript engine, which brings in RUSTSEC-2023-0071.
+nsh-engine = { version = "0.10.1", default-features = false }
+nsh-testing = { version = "0.10.1", default-features = false }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"

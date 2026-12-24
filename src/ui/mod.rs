@@ -1,0 +1,339 @@
+//! The Changes and Diff screen.
+
+mod changes;
+mod commit;
+mod diff;
+mod palette;
+
+use std::{path::PathBuf, rc::Rc, sync::Arc};
+
+use nsh_base::{button, h_resizable, resizable_panel, title_bar};
+use nsh_core::{
+    desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},
+    element::{
+        Stored,
+        desktop::{WindowRef, current_window, window as app_window},
+    },
+    file_dialog::OpenDialog,
+    prelude::*,
+};
+
+use crate::{
+    recent,
+    svn::{Cancel, CancelOnDrop, Change, SvnBackend, SvnCli, SvnError, WorkingCopy},
+};
+
+use commit::Commit;
+
+type Client = Arc<dyn SvnBackend>;
+
+/// What the last read of a working copy found.
+#[derive(Clone)]
+struct Snapshot {
+    working_copy: Rc<WorkingCopy>,
+    changes: Rc<Vec<Change>>,
+}
+
+/// The screen's state. Every part is a handle, so it is copied into closures.
+#[derive(Clone, Copy)]
+struct State {
+    client: Resource<Client, SvnError>,
+    folder: Signal<Option<PathBuf>>,
+    snapshot: Resource<Snapshot, SvnError>,
+    /// The path the user picked; the first change shows until then.
+    picked: Signal<Option<String>>,
+    filter: Signal<String>,
+    commit: Commit,
+    window: Stored<WindowRef>,
+}
+
+impl State {
+    fn new(commit: Commit, window: WindowRef) -> State {
+        let client = resource(
+            || Some(()),
+            |(), _| in_background(|_| Ok(Arc::new(SvnCli::discover()?) as Client)),
+        );
+        let folder = signal(recent::first_folder());
+        let snapshot = resource(
+            move || Some((client.get()?, folder.get()?)),
+            |(client, folder), _| async move {
+                let (working_copy, changes) = in_background(move |cancel| {
+                    let working_copy = client.info(&folder, cancel)?;
+                    Ok((working_copy, client.status(&folder, cancel)?))
+                })
+                .await?;
+                Ok(Snapshot {
+                    working_copy: Rc::new(working_copy),
+                    changes: Rc::new(changes),
+                })
+            },
+        );
+        State {
+            client,
+            folder,
+            snapshot,
+            picked: signal(None),
+            filter: signal(String::new()),
+            commit,
+            window: stored(window),
+        }
+    }
+
+    /// The change whose diff shows.
+    fn current(self) -> Option<Change> {
+        let changes = self.snapshot.get()?.changes;
+        let picked = self.picked.get();
+        let found = picked.and_then(|path| changes.iter().find(|c| c.path == path));
+        found.or(changes.first()).cloned()
+    }
+
+    fn refresh(self) {
+        if let Some(snapshot) = self.snapshot.get() {
+            self.commit.keep_only(&snapshot.changes);
+        }
+        if self.client.error().is_some() {
+            self.client.refetch();
+        } else {
+            self.snapshot.refetch();
+        }
+    }
+
+    fn open(self) {
+        let picked = pick_paths(OpenDialog::folders().button_label("Open"));
+        spawn(async move {
+            match picked.await {
+                Ok(Some(paths)) => {
+                    if let Some(folder) = paths.into_iter().next() {
+                        recent::remember(&folder);
+                        batch(|| {
+                            self.picked.set(None);
+                            self.filter.set(String::new());
+                            self.commit.folder_changed();
+                            self.folder.set(Some(folder));
+                        });
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => log::warn!("no folder dialog: {error}"),
+            }
+        });
+    }
+}
+
+/// Runs `work` off the UI thread. Dropping the future ends the `svn` process.
+async fn in_background<T: Send + 'static>(
+    work: impl FnOnce(&Cancel) -> Result<T, SvnError> + Send + 'static,
+) -> Result<T, SvnError> {
+    let cancel = Cancel::default();
+    let _guard = CancelOnDrop(cancel.clone());
+    blocking(move || work(&cancel))
+        .await
+        .unwrap_or_else(|e| Err(SvnError::Io(e.to_string())))
+}
+
+/// What fills the window under the title bar.
+#[derive(Clone, PartialEq)]
+enum Page {
+    Welcome,
+    Loading,
+    Problem(String),
+    Changes,
+}
+
+/// The application's root component.
+#[component]
+pub fn App() -> impl IntoElement {
+    let mut bar = TitleBarOptions::default();
+    bar.style = TitleBarStyle::Hidden;
+    bar.height = Some(px(48.0));
+    let mut attributes = WindowAttributes::default();
+    attributes.title_bar = Some(bar);
+    attributes.min_size = Some(Some(size(px(720.0), px(420.0))));
+    let commit = Commit::new();
+    app_window()
+        .id("main")
+        .title("Selene".to_owned())
+        .attributes(attributes)
+        // A commit has to end before the window goes, or nobody sees how it went.
+        .attributes(move || {
+            let mut attributes = WindowAttributes::default();
+            attributes.close_on_press = Some(!commit.running());
+            attributes
+        })
+        .content(move || {
+            let window = current_window();
+            window.on_close_press(move |_| commit.close_pressed());
+            let state = State::new(commit, window);
+            let page = computed(move || {
+                if let Some(error) = state.client.error() {
+                    Page::Problem(error.to_string())
+                } else if state.folder.with(Option::is_none) {
+                    Page::Welcome
+                } else if let Some(error) = state.snapshot.error() {
+                    Page::Problem(error.to_string())
+                } else if state.snapshot.with(|s| s.is_some()) {
+                    Page::Changes
+                } else {
+                    Page::Loading
+                }
+            });
+            view()
+                .flex_1()
+                .bg(palette::background())
+                .text_color(palette::foreground())
+                .child(header(state))
+                .child(dynamic(move || match page.get() {
+                    Page::Welcome => welcome(state).into_element(),
+                    Page::Loading => centered()
+                        .child(caption("Reading the working copy…"))
+                        .into_element(),
+                    Page::Problem(message) => problem(state, message).into_element(),
+                    Page::Changes => workspace(state).into_element(),
+                }))
+        })
+}
+
+fn header(state: State) -> impl IntoElement {
+    let working_copy = computed(move || state.snapshot.get().map(|s| s.working_copy));
+    let name = move || {
+        let folder = state.folder.get();
+        let name = folder.as_deref().and_then(|f| f.file_name());
+        name.map_or_else(|| "Selene".to_owned(), |n| n.to_string_lossy().into_owned())
+    };
+    let place = move || {
+        working_copy.get().map_or_else(String::new, |w| {
+            format!("{}  ·  r{}", w.relative_url, w.revision)
+        })
+    };
+    title_bar()
+        .h(px(48.0))
+        .bg(palette::panel())
+        .border_b_1()
+        .border_color(palette::border())
+        .child(
+            view()
+                .flex_1()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .px_4()
+                .child(
+                    text(name)
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .number_of_lines(1),
+                )
+                .child(
+                    text(place)
+                        .flex_1()
+                        .text_xs()
+                        .text_color(palette::muted())
+                        .number_of_lines(1),
+                )
+                .child(when(
+                    move || state.folder.with(Option::is_some),
+                    move || {
+                        quiet_button(
+                            move || {
+                                if state.snapshot.loading() {
+                                    "Refreshing…"
+                                } else {
+                                    "Refresh"
+                                }
+                            },
+                            state,
+                            move || state.refresh(),
+                        )
+                    },
+                ))
+                .child(quiet_button(|| "Open…", state, move || state.open())),
+        )
+}
+
+fn workspace(state: State) -> impl IntoElement {
+    h_resizable()
+        .flex_1()
+        .handle_style(|s| s.bg(palette::border()))
+        .handle_accessibility_label("Resize the list of changes")
+        .child(
+            resizable_panel()
+                .size(px(320.0))
+                .size_range(px(220.0)..px(560.0))
+                .bg(palette::panel())
+                .child(changes::panel(state)),
+        )
+        .child(resizable_panel().child(diff::panel(state)))
+}
+
+fn welcome(state: State) -> impl IntoElement {
+    centered()
+        .child(
+            text("Open a working copy")
+                .text_xl()
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(caption("Choose a folder you checked out with Subversion."))
+        .child(main_button("Open folder", move || state.open()))
+}
+
+fn problem(state: State, message: String) -> impl IntoElement {
+    centered()
+        .child(
+            text("Selene can't show this")
+                .text_xl()
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(caption(message).text_center().max_w(px(520.0)))
+        .child(main_button("Try again", move || state.refresh()))
+}
+
+fn centered() -> View {
+    view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .p_6()
+}
+
+fn caption(content: impl IntoReactive<SharedString>) -> Text {
+    text(content).text_sm().text_color(palette::muted())
+}
+
+fn main_button(label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
+    button()
+        .on_press(on_press)
+        .mt_2()
+        .px_4()
+        .py_2()
+        .rounded(px(8.0))
+        .bg(palette::accent())
+        .hover(|s| s.opacity(0.9))
+        .active(|s| s.opacity(0.75))
+        .child(
+            text(label)
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette::on_accent()),
+        )
+}
+
+fn quiet_button(
+    label: impl Fn() -> &'static str + 'static,
+    state: State,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .on_press(on_press)
+        // The list must stay what is being committed.
+        .disabled(move || state.commit.running())
+        .disabled_style(|s| s.opacity(0.45))
+        .px_3()
+        .py(px(6.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(palette::border())
+        .hover(|s| s.bg(palette::hover()))
+        .active(|s| s.bg(palette::selected()))
+        .child(text(label).text_xs().font_weight(FontWeight::MEDIUM))
+}
