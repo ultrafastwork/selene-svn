@@ -66,3 +66,7 @@ Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default fea
 | `src/ui/` | The window, the list of changes, the commit panel and the diff |
 | `src/recent.rs` | The folder to open at the start |
 | `tests/` | The backend, committing and the UI, all against real working copies |
+
+## License
+
+Selene is [fair source](https://fair.io): it is licensed under the [Functional Source License 1.1, with Apache 2.0 as the future license](LICENSE.md) (FSL-1.1-ALv2). You may use it, at work too, and read, modify and redistribute it for any purpose except a competing commercial product or service. Each release also becomes available under the Apache License 2.0 two years after it is published.
