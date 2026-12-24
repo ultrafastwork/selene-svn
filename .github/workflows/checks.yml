@@ -1,0 +1,73 @@
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Actions are pinned to a commit, because a tag can be moved.
+jobs:
+  lint:
+    name: Formatting and clippy
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  test:
+    name: Tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      SELENE_SVN: C:\Program Files\TortoiseSVN\bin\svn.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The package holds the official installer, and turns on the command line tools.
+      - name: Install Subversion
+        run: choco install tortoisesvn --version 1.15.0.29830 --yes --no-progress
+      # The tests fail without these, and never skip. This says why.
+      - name: Check Subversion
+        run: |
+          $bin = Split-Path $env:SELENE_SVN
+          foreach ($name in 'svn', 'svnadmin', 'svnlook') {
+            $program = Join-Path $bin "$name.exe"
+            if (-not (Test-Path $program)) { throw "$program is missing" }
+            $signature = Get-AuthenticodeSignature $program
+            if ($signature.Status -ne 'Valid') { throw "$program is not signed: $($signature.Status)" }
+            $version = & $program --version --quiet
+            if ([version]$version -lt [version]'1.14.5') { throw "$name $version is too old" }
+            "$name $version"
+          }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked
+
+  audit:
+    name: Known vulnerabilities
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-audit
+      - run: cargo audit
