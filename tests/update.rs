@@ -2,14 +2,9 @@
 
 mod common;
 
-use std::{
-    cell::Cell,
-    fs,
-    process::{Child, Command, Stdio},
-    thread,
-    time::Duration,
-};
+use std::{cell::Cell, fs, thread};
 
+use common::server::Server;
 use common::{Fixture, svn_program};
 use selene_svn::svn::{
     Cancel, ChangeKind, Diff, Incoming, Meets, SvnBackend, SvnCli, UpdateError, UpdateProblem,
@@ -254,16 +249,6 @@ fn a_cancelled_preview_does_not_run() {
     assert!(client().incoming(&fixture.wc, &cancel).is_err());
 }
 
-/// `svnserve` on a port of its own, which ends with the test.
-struct Server(Child);
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 #[test]
 fn a_server_that_wants_a_sign_in_or_is_gone_is_explained() {
     let fixture = Fixture::empty();
@@ -274,26 +259,8 @@ fn a_server_that_wants_a_sign_in_or_is_gone_is_explained() {
     )
     .unwrap();
     fs::write(settings.join("passwd"), "[users]\ntester = for-tests\n").unwrap();
-    // A port that was free a moment ago.
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = free.local_addr().unwrap().port().to_string();
-    drop(free);
-    let server = Command::new(svn_program().with_file_name("svnserve.exe"))
-        .args(["--daemon", "--foreground", "--listen-host", "127.0.0.1"])
-        .args(["--listen-port", &port, "--root"])
-        .arg(fixture.repository())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(Server)
-        .unwrap();
-    for _ in 0..100 {
-        if std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let url = format!("svn://127.0.0.1:{port}/");
+    let server = Server::start(&fixture.repository());
+    let url = format!("svn://127.0.0.1:{}/", server.port);
     let sign_in = ["--username", "tester", "--password", "for-tests"];
     let mut relocate = vec!["relocate", "--no-auth-cache", &url];
     relocate.extend(sign_in);
@@ -308,4 +275,56 @@ fn a_server_that_wants_a_sign_in_or_is_gone_is_explained() {
     );
     drop(server);
     assert_eq!(ask().unwrap_err().problem, UpdateProblem::Network);
+}
+
+#[test]
+fn stopping_removes_only_what_the_update_left_behind() {
+    let fixture = Fixture::empty();
+    let other = fixture.other();
+    // They come last, after the many folders.
+    fs::write(other.join("z same.txt"), "text\n").unwrap();
+    fs::write(other.join("z taken.txt"), "theirs\n").unwrap();
+    fs::write(other.join("z was here.txt"), "theirs\n").unwrap();
+    fixture.commit_many(60);
+    fixture.write("z was here.txt", "theirs\n");
+    let incoming = ask(&fixture);
+
+    let cancel = Cancel::default();
+    let result = client().update(&fixture.wc, ".", &incoming, &cancel, &|progress| {
+        if progress.done == 1 {
+            // As when `svn` ends after it wrote a file and before it recorded it.
+            fixture.write("z same.txt", "text\n");
+            fixture.write("z taken.txt", "mine\n");
+            cancel.cancel();
+        }
+    });
+    let error = result.unwrap_err();
+    assert_eq!(error.problem, UpdateProblem::LeftBehind);
+    assert_eq!(error.detail, "z taken.txt");
+    assert!(!fixture.wc.join("z same.txt").exists());
+    assert_eq!(fixture.read("z taken.txt"), "mine\n");
+    // It was there before the update, so it is the user's, whatever is in it.
+    assert_eq!(fixture.read("z was here.txt"), "theirs\n");
+}
+
+#[test]
+fn stopping_anywhere_leaves_no_conflicts() {
+    thread::scope(|scope| {
+        for at in [31, 160, 291, 434] {
+            scope.spawn(move || {
+                let fixture = Fixture::empty();
+                fixture.commit_many(40);
+                let cancel = Cancel::default();
+                let incoming = ask(&fixture);
+                let result = client().update(&fixture.wc, ".", &incoming, &cancel, &|progress| {
+                    if progress.done == at {
+                        cancel.cancel();
+                    }
+                });
+                assert_eq!(result.unwrap_err().problem, UpdateProblem::Stopped);
+                update(&fixture, ".", &ask(&fixture)).unwrap();
+                assert_eq!(fixture.svn(&["status"]), "");
+            });
+        }
+    });
 }

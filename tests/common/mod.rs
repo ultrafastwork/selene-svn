@@ -3,6 +3,8 @@
 // Each test program uses only some of it.
 #![allow(dead_code)]
 
+pub mod server;
+
 use std::{
     env, fs,
     path::{Path, PathBuf},

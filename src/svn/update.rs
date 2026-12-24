@@ -3,7 +3,8 @@
 use std::{
     ffi::OsStr,
     fmt,
-    io::{BufRead, BufReader, Read},
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Read},
     path::Path,
 };
 
@@ -83,6 +84,8 @@ pub enum UpdateProblem {
     Name,
     /// The user stopped it, and the working copy is in order.
     Stopped,
+    /// The user stopped it, and a file it brought is in the way of the next update.
+    LeftBehind,
     /// The user stopped it, and cleaning up after it failed.
     NotCleaned,
     Other,
@@ -112,6 +115,9 @@ impl UpdateProblem {
             }
             UpdateProblem::Stopped => {
                 "Stopped. What had already arrived stays, and the working copy is in order. Update again to get the rest."
+            }
+            UpdateProblem::LeftBehind => {
+                "Stopped, but this new file was left behind. It will conflict when you update again. Delete it first, unless it is yours."
             }
             UpdateProblem::NotCleaned => {
                 "Stopped, but the working copy is still locked. Close other Subversion programs, run a cleanup with TortoiseSVN or svn, then update again."
@@ -297,19 +303,20 @@ pub(super) fn diff(
     };
     let new = match kind {
         ChangeKind::Deleted => Ok(Vec::new()),
-        _ => theirs(svn, root, change, revision, cancel),
+        _ => theirs(svn, root, change, revision, cancel, read_limited),
     };
     SvnCli::compare(kind, old, new)
 }
 
-/// The text of a file in `revision`.
-fn theirs(
+/// Reads the text of a file in `revision`.
+fn theirs<T>(
     svn: &SvnCli,
     root: &Path,
     change: &Change,
     revision: u64,
     cancel: &Cancel,
-) -> Result<Vec<u8>, SvnError> {
+    read: impl FnOnce(&mut dyn Read) -> Result<T, SvnError>,
+) -> Result<T, SvnError> {
     let place = if change.kind == ChangeKind::Modified {
         target(root, &change.path)
     } else {
@@ -324,7 +331,7 @@ fn theirs(
         OsStr::new(&revision),
         &place,
     ];
-    svn.run_in(Some(root), args, cancel, read_limited)
+    svn.run_in(Some(root), args, cancel, read)
 }
 
 /// The URL of a path that may not be in the working copy yet, from the nearest
@@ -405,18 +412,86 @@ pub(super) fn update(
     args.push(&path);
     let result = svn.run_in(Some(root), args, cancel, |out| read(out, progress));
     match result {
-        Err(SvnError::Cancelled) => Err(stopped(svn, root)),
+        Err(SvnError::Cancelled) => Err(stopped(svn, root, incoming)),
         result => Ok(result?),
     }
 }
 
 /// Ending `svn` leaves the working copy locked, with its last steps in a list.
 /// Cleaning up does them and unlocks it.
-fn stopped(svn: &SvnCli, root: &Path) -> UpdateError {
+fn stopped(svn: &SvnCli, root: &Path, incoming: &Incoming) -> UpdateError {
     let args = ["cleanup", "--non-interactive", "."];
-    match svn.run_in(Some(root), args, &Cancel::default(), read_limited) {
-        Ok(_) => UpdateError::new(UpdateProblem::Stopped, ""),
+    let cleaned = svn
+        .run_in(Some(root), args, &Cancel::default(), read_limited)
+        .and_then(|_| remove_unrecorded(svn, root, incoming));
+    match cleaned {
+        Ok(None) => UpdateError::new(UpdateProblem::Stopped, ""),
+        Ok(Some(left)) => UpdateError::new(UpdateProblem::LeftBehind, left),
         Err(error) => UpdateError::new(UpdateProblem::NotCleaned, error.to_string()),
+    }
+}
+
+/// `svn` puts a new file in its place just before it records it. Ended in between, it
+/// leaves one that looks like the user's own, and the next update would make a conflict
+/// of it. This removes it, or says which one it could not.
+///
+/// Nothing of the user's can go: there was nothing at that path when the server was
+/// asked, and only what is the same as on the server is removed.
+fn remove_unrecorded(
+    svn: &SvnCli,
+    root: &Path,
+    incoming: &Incoming,
+) -> Result<Option<String>, SvnError> {
+    let mut left = None;
+    for local in svn.status(root, &Cancel::default())? {
+        let brought = local.kind == ChangeKind::Unversioned
+            && incoming
+                .items
+                .binary_search_by(|i| i.change.path.cmp(&local.path))
+                .is_ok_and(|at| {
+                    let item = &incoming.items[at];
+                    item.change.kind == ChangeKind::Added && item.meets == Meets::Nothing
+                });
+        if !brought {
+            continue;
+        }
+        let path = local.on_disk(root);
+        let removed = if path.is_dir() {
+            // Only an empty folder can be removed like this.
+            fs::remove_dir(&path).is_ok()
+        } else {
+            let added = Change {
+                kind: ChangeKind::Added,
+                ..local.clone()
+            };
+            let cancel = Cancel::default();
+            let same = theirs(svn, root, &added, incoming.revision, &cancel, |out| {
+                same_text(out, &path).map_err(|e| SvnError::Io(e.to_string()))
+            });
+            same == Ok(true) && fs::remove_file(&path).is_ok()
+        };
+        if !removed {
+            left = Some(local.path);
+        }
+    }
+    Ok(left)
+}
+
+/// Whether `out` gives exactly what is in the file at `path`.
+fn same_text(out: &mut dyn Read, path: &Path) -> io::Result<bool> {
+    let mut theirs = BufReader::new(out);
+    let mut here = BufReader::new(File::open(path)?);
+    loop {
+        let (a, b) = (theirs.fill_buf()?, here.fill_buf()?);
+        let length = a.len().min(b.len());
+        if length == 0 {
+            return Ok(a.is_empty() && b.is_empty());
+        }
+        if a[..length] != b[..length] {
+            return Ok(false);
+        }
+        theirs.consume(length);
+        here.consume(length);
     }
 }
 
