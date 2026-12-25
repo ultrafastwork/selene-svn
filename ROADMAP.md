@@ -1,8 +1,8 @@
 # Roadmap
 
-**Goal:** make Selene the SVN client that Windows users choose, and have no reason to leave.
+**Goal:** make Ultra SVN the SVN client that Windows users choose, and have no reason to leave.
 
-TortoiseSVN and SmartSVN are mature, so more features alone won't beat them. Selene wins by doing the daily work clearly better, staying fast on working copies of any size, and then covering everything else people still need.
+TortoiseSVN and SmartSVN are mature, so more features alone won't beat them. Ultra SVN wins by doing the daily work clearly better, staying fast on working copies of any size, and then covering everything else people still need.
 
 Mac and Linux are out of scope for now.
 
@@ -10,7 +10,7 @@ Mac and Linux are out of scope for now.
 
 Checked on 24 December 2026, from the vendors' own pages. See [Sources](#sources).
 
-| | TortoiseSVN 1.15 | SmartSVN 14.6 | Where Selene can win |
+| | TortoiseSVN 1.15 | SmartSVN 14.6 | Where Ultra SVN can win |
 |---|---|---|---|
 | Shape | Separate dialogs, opened from Explorer | One main window | One window that is always up to date |
 | Commit part of a file | Edit the file to undo the other changes, commit, then it is restored | Not listed as a feature | Tick lines in the diff; the file is never touched |
@@ -22,7 +22,7 @@ Checked on 24 December 2026, from the vendors' own pages. See [Sources](#sources
 | Latest release | Mostly updated libraries | Mostly macOS support | Regular, visible progress |
 | Price | Free | Paid for commercial use | Not decided |
 
-They are already good at several things, and Selene has to match them: rename detection, change lists, externals, issue tracker links, the repository browser and the revision graph.
+They are already good at several things, and Ultra SVN has to match them: rename detection, change lists, externals, issue tracker links, the repository browser and the revision graph.
 
 ## Performance budget
 
@@ -41,7 +41,7 @@ Speed is a feature with a test. Each number is checked by a benchmark, and a cha
 | Memory with 100,000 files and 20,000 changes | 100 MB |
 | Processor use when nothing changes | 0% |
 
-### Where Selene is
+### Where Ultra SVN is
 
 Measured on 25 December 2026 with `cargo bench --bench budget`, on a Ryzen 7 8845HS with mains power and a 60 Hz screen. Numbers are medians.
 
@@ -73,7 +73,7 @@ How it is measured:
 
 Measured on 24 December 2026. The same working copies, computer and way of timing, from starting the program to a complete list of local changes. Windows' opening animation is included for all.
 
-| | Selene | TortoiseSVN 1.15.0, Check for Modifications | TortoiseSVN 1.15.0, Commit | SmartSVN 14.6 |
+| | Ultra SVN | TortoiseSVN 1.15.0, Check for Modifications | TortoiseSVN 1.15.0, Commit | SmartSVN 14.6 |
 |---|---|---|---|---|
 | 1,000 files | **0.4 s** | 0.8 s | 0.7 s | 3.6 s |
 | 20,000 files | **0.4 s** | 0.9 s | 0.8 s | 4.9 s |
@@ -87,16 +87,16 @@ What this comparison can't say:
 
 - TortoiseSVN opens a new window for each task, and SmartSVN is meant to stay open all day. Starting matters less for SmartSVN than these numbers suggest.
 - SmartSVN also builds a folder tree and loads more than local changes. It was an evaluation copy with its first settings.
-- TortoiseSVN's icon overlays and its background cache (`TSVNCache`) are not counted, in time or in memory. Selene has nothing like them.
+- TortoiseSVN's icon overlays and its background cache (`TSVNCache`) are not counted, in time or in memory. Ultra SVN has nothing like them.
 - Ticking, filtering, scrolling and SmartSVN's diff were not measured in the other two. Their windows are made of other parts, which can't be driven and timed in the same way.
-- Update and log were not measured. Blame and merge can't be compared: Selene doesn't have them yet.
+- Update and log were not measured. Blame and merge can't be compared: Ultra SVN doesn't have them yet.
 
-### Where Selene is behind
+### Where Ultra SVN is behind
 
-1. **Many changed files.** Opening them takes 3.1 s, six times the budget for reopening. Subversion needs 2.2 s of that. Selene has to remember the last state and check only the folders that changed, which is milestone 2.
+1. **Many changed files.** Opening them takes 3.1 s, six times the budget for reopening. Subversion needs 2.2 s of that. Ultra SVN has to remember the last state and check only the folders that changed, which is milestone 2.
 2. **Saved files don't show by themselves.** It takes a press on Refresh, and Refresh checks everything. This is milestone 2 as well.
 3. **The diff of a 1 MB file is at its limit,** the first time it opens, because that starts `svn.exe` to get the old text. The last few old texts are kept in memory, so opening it again takes 0.07 s. Loading the next one ahead would help the first time too.
-4. **Memory in a small working copy.** TortoiseSVN's Check for Modifications uses a third of Selene's, although it shows only a list.
+4. **Memory in a small working copy.** TortoiseSVN's Check for Modifications uses a third of Ultra SVN's, although it shows only a list.
 5. **Ticking and filtering 20,000 changes** takes two frames of the screen, and sometimes a third, which is just over the budget. The version before the update list did the same.
 6. **Editing the result of a 1 MB conflict** takes 6 to 9 MB more than the budget, because it holds the text once more. Such a file opens the editor only when asked. A conflict in a small file takes about 34 MB.
 
@@ -110,10 +110,10 @@ The order matters: each milestone is useful by itself, and the riskiest question
 - [x] Run the tests, clippy and `cargo audit` on every change (by hand; the workflow on GitHub works, but is turned off)
 - [x] Benchmarks for the budget above, on generated working copies of 1,000, 20,000 and 100,000 files
 - [x] The same benchmarks for TortoiseSVN and SmartSVN, where they can be measured fairly
-- [x] A settings folder of its own, `%APPDATA%\app.selene.svn`
+- [x] A settings folder of its own, `%APPDATA%\app.ultra.svn`
 - [x] Remember a folder only after it opened as a working copy
 
-**Done when** every budget has a measured number or is not built yet, and we know where Selene is behind.
+**Done when** every budget has a measured number or is not built yet, and we know where Ultra SVN is behind.
 
 ### 1. The whole day in one window
 
@@ -183,12 +183,12 @@ What people still open the old tools for.
 - [ ] Image diff, and external diff and merge tools for everything else, such as Office files
 - [ ] Hooks on the user's side, with the same settings TortoiseSVN uses where possible
 
-**Done when** each task in TortoiseSVN's daily use guide can be done in Selene, or is listed here as left out on purpose.
+**Done when** each task in TortoiseSVN's daily use guide can be done in Ultra SVN, or is listed here as left out on purpose.
 
 ### 7. Easy to switch, easy to trust
 
 - [ ] Signed installer and automatic, signed updates
-- [ ] Website at `selene-svn.ultrafast.work`
+- [ ] Website at `ultra-svn.ultrafast.work`
 - [ ] Explorer menu on Windows 11 and 10. Icon overlays only if they can be added without slowing Explorer
 - [ ] First start: find existing working copies and take over useful TortoiseSVN settings
 - [ ] Command line for scripts, build tools and editors
@@ -201,9 +201,9 @@ What people still open the old tools for.
 
 ## Decision: keep `svn.exe`, or use Subversion's library?
 
-Selene runs `svn.exe`. This is simple and safe: a crash in Subversion can't take Selene down. It also costs a new process for each action, and brings limits with unusual file names.
+Ultra SVN runs `svn.exe`. This is simple and safe: a crash in Subversion can't take Ultra SVN down. It also costs a new process for each action, and brings limits with unusual file names.
 
-The library would save about 0.1 s on each action, but probably not the 2 s or more of a large check, since the same Subversion code does that work. It is also C code that Selene would have to build, ship and keep free of known vulnerabilities.
+The library would save about 0.1 s on each action, but probably not the 2 s or more of a large check, since the same Subversion code does that work. It is also C code that Ultra SVN would have to build, ship and keep free of known vulnerabilities.
 
 **Decide at the end of milestone 2,** from the benchmarks. Stay with `svn.exe` if it meets the budget. The `SvnBackend` trait keeps both possible.
 
@@ -219,17 +219,17 @@ The library would save about 0.1 s on each action, but probably not the 2 s or m
 
 ## Left out on purpose
 
-- Git support. Selene does one thing well
+- Git support. Ultra SVN does one thing well
 - Server administration, beyond creating a local repository
 - A built-in code editor
 - Mac and Linux, for now
 
 ## When can we say it?
 
-Selene has made the others look dated when all four are true:
+Ultra SVN has made the others look dated when all four are true:
 
 1. It meets its whole performance budget, and beats both on the same benchmarks
-2. People who used TortoiseSVN or SmartSVN for years keep Selene after a month, without going back
+2. People who used TortoiseSVN or SmartSVN for years keep Ultra SVN after a month, without going back
 3. No common task needs another client
 4. It has had no known case of lost work
 

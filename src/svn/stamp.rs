@@ -8,7 +8,7 @@ use std::{
 };
 
 /// The state of a working copy's database. Every commit, update or other change to
-/// what Subversion knows, in Selene or in any other client, writes to it. An edit of
+/// what Subversion knows, in Ultra SVN or in any other client, writes to it. An edit of
 /// a file does not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stamp {

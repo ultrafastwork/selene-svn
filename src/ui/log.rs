@@ -949,7 +949,7 @@ pub fn nothing(state: State) -> AnyElement {
         let files = state.log_loaded.files;
         return match files.error() {
             Some(error) => failure(
-                "Selene can't show this revision",
+                "Ultra SVN can't show this revision",
                 error,
                 Box::new(move || files.refetch()),
             ),
@@ -966,7 +966,7 @@ pub fn nothing(state: State) -> AnyElement {
             .child(caption("Asking the server…"))
             .into_element(),
         Stage::Failed(error) => failure(
-            "Selene can't show the log",
+            "Ultra SVN can't show the log",
             error,
             Box::new(move || state.read_log(false)),
         ),

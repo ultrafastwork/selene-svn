@@ -86,7 +86,7 @@ impl ResolveProblem {
                 "Another program is using this file, so nothing was written. Close it there, then try again."
             }
             ResolveProblem::NotKept => {
-                "Selene couldn't keep a copy of the versions from before, so nothing was written."
+                "Ultra SVN couldn't keep a copy of the versions from before, so nothing was written."
             }
             ResolveProblem::NotWritten => {
                 "The result couldn't be written, so the file is as it was."

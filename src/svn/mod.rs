@@ -247,7 +247,7 @@ impl ChangeKind {
         }
     }
 
-    /// Whether Selene can take it back.
+    /// Whether Ultra SVN can take it back.
     pub fn can_revert(self) -> bool {
         self.can_commit() && self != ChangeKind::Unversioned
     }

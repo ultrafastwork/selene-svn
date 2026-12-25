@@ -668,7 +668,7 @@ fn progress(update: Update) -> impl IntoElement {
             move || update.closing.get(),
             || {
                 note(
-                    || "Selene closes when the update is done.".to_owned(),
+                    || "Ultra SVN closes when the update is done.".to_owned(),
                     palette::muted(),
                 )
             },
@@ -738,7 +738,7 @@ pub fn nothing(state: State) -> AnyElement {
     if let Some(error) = answer.error() {
         return super::centered()
             .child(
-                text("Selene can't show what is new")
+                text("Ultra SVN can't show what is new")
                     .text_xl()
                     .font_weight(FontWeight::SEMIBOLD),
             )

@@ -4,7 +4,7 @@ use std::fs;
 
 use crate::common::server::Server;
 use crate::common::{Fixture, svn_program};
-use selene_svn::svn::{
+use ultra_svn::svn::{
     Cancel, ChangeKind, Diff, LogPart, LogSource, Revision, SvnBackend, SvnCli, SvnError,
     TouchedItems, UpdateProblem,
 };

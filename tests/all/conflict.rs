@@ -3,7 +3,7 @@
 use std::{fs, os::windows::fs::OpenOptionsExt, path::PathBuf};
 
 use crate::common::{Fixture, svn_program};
-use selene_svn::svn::{
+use ultra_svn::svn::{
     Cancel, ChangeKind, Choice, Conflict, Merged, Part, Resolution, ResolveError, ResolveProblem,
     Shape, Side, SvnBackend, SvnCli,
 };

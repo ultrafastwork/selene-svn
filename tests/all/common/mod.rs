@@ -10,9 +10,9 @@ use std::{
 
 use tempfile::TempDir;
 
-/// The client under test: `SELENE_SVN`, or TortoiseSVN's.
+/// The client under test: `ULTRA_SVN`, or TortoiseSVN's.
 pub fn svn_program() -> PathBuf {
-    env::var_os("SELENE_SVN").map_or_else(
+    env::var_os("ULTRA_SVN").map_or_else(
         || PathBuf::from(r"C:\Program Files\TortoiseSVN\bin\svn.exe"),
         PathBuf::from,
     )
@@ -51,7 +51,7 @@ impl Fixture {
         fixture
     }
 
-    /// A working copy with every kind of change Selene shows.
+    /// A working copy with every kind of change Ultra SVN shows.
     pub fn new() -> Fixture {
         let fixture = Fixture::empty();
         fs::create_dir(fixture.wc.join("src")).unwrap();
@@ -234,7 +234,7 @@ impl Fixture {
 fn run(command: &mut Command) -> String {
     let output = command
         .output()
-        .unwrap_or_else(|e| panic!("{command:?}: {e}. Set SELENE_SVN to the path of svn.exe."));
+        .unwrap_or_else(|e| panic!("{command:?}: {e}. Set ULTRA_SVN to the path of svn.exe."));
     assert!(
         output.status.success(),
         "{command:?}: {}",

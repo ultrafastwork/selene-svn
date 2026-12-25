@@ -1,4 +1,4 @@
-//! The folder Selene opens with: the one on the command line, else the last one.
+//! The folder Ultra SVN opens with: the one on the command line, else the last one.
 
 use std::{
     fs,

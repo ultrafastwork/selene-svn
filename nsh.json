@@ -1,6 +1,6 @@
 {
-  "name": "Selene",
-  "id": "app.selene.svn",
+  "name": "Ultra SVN",
+  "id": "app.ultra.svn",
   "version": "0.1.0",
   "build": 1,
   "rust": ".",

@@ -200,7 +200,7 @@ impl Resolve {
             self.closing.set(true);
         } else if untracked(|| !state.busy() && self.unfinished() > 0) {
             spawn(async move {
-                if self.may_leave("Close Selene?", "Close").await {
+                if self.may_leave("Close Ultra SVN?", "Close").await {
                     state.window.with(|window| window.close());
                 }
             });
@@ -253,7 +253,7 @@ impl Resolve {
     }
 }
 
-/// Where the versions from before a resolve or a revert go: `%LOCALAPPDATA%\app.selene.svn\kept`.
+/// Where the versions from before a resolve or a revert go: `%LOCALAPPDATA%\app.ultra.svn\kept`.
 /// The settings are in `%APPDATA%`, which can be copied between computers.
 pub fn kept_folder() -> Option<PathBuf> {
     let data = nsh_core::data_dir()?;
@@ -452,11 +452,11 @@ fn conflict(state: State, draft: Draft, reload: impl Fn() + Clone + 'static) -> 
         .into_element()
 }
 
-/// A conflict that Selene can't resolve yet.
+/// A conflict that Ultra SVN can't resolve yet.
 fn elsewhere(story: &str) -> AnyElement {
     centered()
         .child(
-            text("Selene can't resolve this one yet")
+            text("Ultra SVN can't resolve this one yet")
                 .text_lg()
                 .font_weight(FontWeight::SEMIBOLD),
         )

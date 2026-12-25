@@ -16,10 +16,10 @@ use nsh_engine::EngineConfig;
 use nsh_testing::{DragOptions, Headless};
 use tempfile::TempDir;
 
-/// Selene with `fixture` open, and the folder with its settings.
+/// Ultra SVN with `fixture` open, and the folder with its settings.
 fn start(fixture: &Fixture) -> (Headless, TempDir) {
     let support = tempfile::tempdir().unwrap();
-    let mut config = EngineConfig::new(selene_svn::root());
+    let mut config = EngineConfig::new(ultra_svn::root());
     config.support_dir = Some(support.path().to_path_buf());
     config.environment.os = Os::Windows;
     config.viewport = size(px(1200.0), px(900.0));
@@ -36,7 +36,7 @@ fn wait(app: &mut Headless, selector: &str) {
 
 /// The kept folders.
 fn kept(support: &TempDir) -> Vec<PathBuf> {
-    let folder = support.path().join("app.selene.svn").join("kept");
+    let folder = support.path().join("app.ultra.svn").join("kept");
     let entries = fs::read_dir(folder).into_iter().flatten();
     entries.map(|entry| entry.unwrap().path()).collect()
 }

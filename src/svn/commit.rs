@@ -489,7 +489,7 @@ pub(super) fn targets(root: &Path, items: &[&Change]) -> Result<Vec<u8>, CommitE
 
 /// A temporary file only this user can read. It goes when it is dropped.
 pub(super) fn file(content: &[u8]) -> io::Result<NamedTempFile> {
-    let mut file = tempfile::Builder::new().prefix("selene-").tempfile()?;
+    let mut file = tempfile::Builder::new().prefix("ultra-svn-").tempfile()?;
     file.write_all(content)?;
     file.flush()?;
     Ok(file)

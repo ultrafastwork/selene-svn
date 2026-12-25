@@ -4,7 +4,7 @@ use std::{cell::Cell, fs, thread};
 
 use crate::common::server::Server;
 use crate::common::{Fixture, svn_program};
-use selene_svn::svn::{
+use ultra_svn::svn::{
     Cancel, ChangeKind, Diff, Incoming, Meets, SvnBackend, SvnCli, UpdateError, UpdateProblem,
     Updated,
 };

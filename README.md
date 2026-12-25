@@ -1,16 +1,16 @@
-# Selene
+# Ultra SVN
 
 A fast, native Subversion client, written in Rust with [NSH](https://nsh.dev). There is no web view and no JavaScript engine.
 
 It opens a working copy, lists the local changes, shows their diffs and commits the ones you choose. It shows what an update will bring before it updates, and resolves conflicts in the text. It reverts a file, a block or single lines, and can undo that. It shows the log of the working copy, a folder or a file, with the diff of each revision. What is still missing is in the [roadmap](ROADMAP.md).
 
-![A diff in Selene, with the list of changes beside it](docs/changes.png)
+![A diff in Ultra SVN, with the list of changes beside it](docs/changes.png)
 
-![The log in Selene: revisions at the left with their files below them, and the message and diff beside them](docs/log.png)
+![The log in Ultra SVN: revisions at the left with their files below them, and the message and diff beside them](docs/log.png)
 
-![After reverting two lines in Selene: a strip above the diff offers Undo](docs/revert.png)
+![After reverting two lines in Ultra SVN: a strip above the diff offers Undo](docs/revert.png)
 
-![Resolving a conflict in Selene: both versions beside each other, and the result below them](docs/conflict.png)
+![Resolving a conflict in Ultra SVN: both versions beside each other, and the result below them](docs/conflict.png)
 
 ## Requirements
 
@@ -19,7 +19,7 @@ It opens a working copy, lists the local changes, shows their diffs and commits 
 
 TortoiseSVN's installer includes `svn.exe`, but leaves it out by default. Run the installer again, choose **Modify**, and turn on **command line client tools**.
 
-Selene uses the newest client it finds on `PATH` or in the TortoiseSVN and SlikSVN folders. Set `SELENE_SVN` to use a specific one. It refuses clients older than 1.14.5, which have known vulnerabilities.
+Ultra SVN uses the newest client it finds on `PATH` or in the TortoiseSVN and SlikSVN folders. Set `ULTRA_SVN` to use a specific one. It refuses clients older than 1.14.5, which have known vulnerabilities.
 
 ## Run
 
@@ -33,7 +33,7 @@ Pass a folder to open it directly: `cargo run --release -- D:\work\project`.
 
 Tick the changes to commit, write a message, and press **Commit** or Ctrl+Enter.
 
-- Only the ticked changes are committed. A new parent folder or the other half of a move is included when Subversion needs it, and Selene says so first.
+- Only the ticked changes are committed. A new parent folder or the other half of a move is included when Subversion needs it, and Ultra SVN says so first.
 - Ticked unversioned files are added, and ticked missing files are deleted. An unversioned folder is added with everything in it, except ignored files.
 - A copied folder is always committed whole, because Subversion can't commit part of a copy.
 - Conflicted and obstructed items can't be ticked.
@@ -44,12 +44,12 @@ Tick the changes to commit, write a message, and press **Commit** or Ctrl+Enter.
 
 **Incoming** lists what the server has that your working copy doesn't, with each diff. Opening it changes nothing. Choose the whole working copy or one folder, and press **Update**.
 
-- The update goes to exactly the revision in the list. If the working copy changed since the list was read, Selene updates nothing and reads a new list.
-- Files you changed too are marked **Merges with yours** or **Will conflict**. Selene checks the first 100 of them, and marks the others **You changed it too**.
+- The update goes to exactly the revision in the list. If the working copy changed since the list was read, Ultra SVN updates nothing and reads a new list.
+- Files you changed too are marked **Merges with yours** or **Will conflict**. Ultra SVN checks the first 100 of them, and marks the others **You changed it too**.
 - A conflict is left for you, with both versions kept. See [Resolve conflicts](#resolve-conflicts).
 - **Stop** ends an update and cleans up after it. What had already arrived stays, and the next update brings the rest.
 - Externals are not updated.
-- Selene asks the server only when you open **Incoming**, press **Refresh** after that, or commit or update.
+- Ultra SVN asks the server only when you open **Incoming**, press **Refresh** after that, or commit or update.
 
 ## Log
 
@@ -60,19 +60,19 @@ Tick the changes to commit, write a message, and press **Commit** or Ctrl+Enter.
 - A renamed or copied file keeps its history under the old names, and its diff compares it with what it was made from.
 - An item that is gone from the newest revision shows its history up to the revision you have.
 - Binary files and files over 8 MB have no diff.
-- Selene asks the server when you open **Log**, load more, pick a revision or a file, or press **Refresh** after that. Nothing is kept on disk, so it needs the server each time.
+- Ultra SVN asks the server when you open **Log**, load more, pick a revision or a file, or press **Refresh** after that. Nothing is kept on disk, so it needs the server each time.
 
 ## Revert
 
-**Revert file** takes a change back whole, **Revert** beside a block only that block. For single lines, press or drag over their line numbers, then press **Revert 2 lines**. Selene asks no questions first, because **Undo** or Ctrl+Z brings everything back.
+**Revert file** takes a change back whole, **Revert** beside a block only that block. For single lines, press or drag over their line numbers, then press **Revert 2 lines**. Ultra SVN asks no questions first, because **Undo** or Ctrl+Z brings everything back.
 
 - Changed lines go back, added lines go away, and deleted lines return. The rest of the file keeps every byte.
 - An added file stays on disk, unversioned. A moved item goes back with both its halves, and a folder with everything in it. The button says how many changes that is.
 - Binary, added, deleted, missing and replaced files go back only whole. Conflicts have to be resolved first.
-- If the file changed since it was shown, or another program has it open, Selene reverts nothing and says so.
-- Selene refuses what Undo couldn't bring back. That is a copied or moved folder with unversioned or ignored files in it, a replaced folder, and some properties with characters outside the Windows code page.
-- The version from before is kept for 30 days in `%LOCALAPPDATA%\app.selene.svn\kept`. **Show it** opens the folder.
-- Undo works for every revert since you opened the folder, the newest first, until Selene closes. It doesn't bring back change lists. If the file changed after the revert, Undo writes nothing, and you can copy from the kept version.
+- If the file changed since it was shown, or another program has it open, Ultra SVN reverts nothing and says so.
+- Ultra SVN refuses what Undo couldn't bring back. That is a copied or moved folder with unversioned or ignored files in it, a replaced folder, and some properties with characters outside the Windows code page.
+- The version from before is kept for 30 days in `%LOCALAPPDATA%\app.ultra.svn\kept`. **Show it** opens the folder.
+- Undo works for every revert since you opened the folder, the newest first, until Ultra SVN closes. It doesn't bring back change lists. If the file changed after the revert, Undo writes nothing, and you can copy from the kept version.
 
 ## Resolve conflicts
 
@@ -80,21 +80,21 @@ Pick a file marked **C** in **Changes**. Your version and theirs show beside eac
 
 - Under each conflict, take **Mine**, **Theirs**, or both in either order. Everything that merged by itself stays, whatever you take.
 - The result is below, and you can type in it. Ctrl+Z also undoes a choice.
-- Nothing is written until you press **Mark as resolved**. If the file changed on disk in the meantime, or another program has it open, Selene writes nothing and says so.
-- The file from before and your version are kept for 30 days in `%LOCALAPPDATA%\app.selene.svn\kept`. **Show them** opens the folder.
-- Choices that are not written yet stay while you look at other files. They are lost when Selene closes, so it asks first.
+- Nothing is written until you press **Mark as resolved**. If the file changed on disk in the meantime, or another program has it open, Ultra SVN writes nothing and says so.
+- The file from before and your version are kept for 30 days in `%LOCALAPPDATA%\app.ultra.svn\kept`. **Show them** opens the folder.
+- Choices that are not written yet stay while you look at other files. They are lost when Ultra SVN closes, so it asks first.
 - For a file that isn't text, such as an image or UTF-16, keep one of the two.
 - A file that mixes line ends or isn't UTF-8 can't be typed in here. Choosing works, and keeps every other byte.
 - Files over 512 KB show the result only when you press **Edit the result**, and then without colors, to save memory.
 
-Conflicts in properties, and those of moved or deleted items, still need TortoiseSVN or `svn`. Selene says which kind it is.
+Conflicts in properties, and those of moved or deleted items, still need TortoiseSVN or `svn`. Ultra SVN says which kind it is.
 
 ## Sign in
-Selene has no login dialog. It uses the credentials Subversion has saved, so if a server asks for a login, sign in once with TortoiseSVN or `svn` first.
+Ultra SVN has no login dialog. It uses the credentials Subversion has saved, so if a server asks for a login, sign in once with TortoiseSVN or `svn` first.
 
 ## File names
 
-`svn.exe` reads file names in the Windows code page. Selene works around this for files that exist, but it can't commit a deleted or missing file whose name has characters outside that code page. It says so and changes nothing. Turning on **Use Unicode UTF-8 for worldwide language support** in Windows' region settings should remove the limit.
+`svn.exe` reads file names in the Windows code page. Ultra SVN works around this for files that exist, but it can't commit a deleted or missing file whose name has characters outside that code page. It says so and changes nothing. Turning on **Use Unicode UTF-8 for worldwide language support** in Windows' region settings should remove the limit.
 
 ## Test
 
@@ -135,7 +135,7 @@ Making the working copies takes much longer than measuring. Options go after `--
 | `--tortoise` | Measures TortoiseSVN too |
 | `--smart` | Measures SmartSVN too. `SMARTSVN_SETTINGS` must name a copy of a settings folder in which it was set up |
 
-`SELENE_EXE` measures another build of Selene.
+`ULTRA_SVN_EXE` measures another build of Ultra SVN.
 
 ## Dependencies
 
@@ -167,10 +167,10 @@ Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default fea
 | `src/lines.rs` | Which old line stands beside which new one, for reverting single lines |
 | `src/when.rs` | Dates in Windows' format and time zone |
 | `src/ui/` | The window, the lists of local and incoming changes, the log, the commit panel, the diff, reverting and the conflict view |
-| `src/recent.rs` | The folder to open at the start, kept in `%APPDATA%\app.selene.svn` |
+| `src/recent.rs` | The folder to open at the start, kept in `%APPDATA%\app.ultra.svn` |
 | `tests/` | The backend, committing, updating, the log, resolving, reverting and the UI, all against real working copies |
 | `benches/budget/` | The performance budget, measured on real windows |
 
 ## License
 
-Selene is [fair source](https://fair.io): it is licensed under the [Functional Source License 1.1, with Apache 2.0 as the future license](LICENSE.md) (FSL-1.1-ALv2). You may use it, at work too, and read, modify and redistribute it for any purpose except a competing commercial product or service. Each release also becomes available under the Apache License 2.0 two years after it is published.
+Ultra SVN is [fair source](https://fair.io): it is licensed under the [Functional Source License 1.1, with Apache 2.0 as the future license](LICENSE.md) (FSL-1.1-ALv2). You may use it, at work too, and read, modify and redistribute it for any purpose except a competing commercial product or service. Each release also becomes available under the Apache License 2.0 two years after it is published.

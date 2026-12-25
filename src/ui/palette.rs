@@ -1,4 +1,4 @@
-//! Selene's colors, each with a light and a dark value.
+//! Ultra SVN's colors, each with a light and a dark value.
 
 use nsh_base::{DiffViewClasses, editor::EditorClasses};
 use nsh_core::prelude::*;

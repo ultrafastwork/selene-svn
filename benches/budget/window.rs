@@ -221,7 +221,7 @@ impl App {
     }
 
     /// The same without the animation with which Windows opens a window. Only for a
-    /// Selene that loads nothing: asking makes programs that draw in the classic way
+    /// Ultra SVN that loads nothing: asking makes programs that draw in the classic way
     /// draw again, and hides whether something still runs.
     pub fn drawn(&self, limit: Duration) -> io::Result<Duration> {
         self.settle(Source::Content, self.started, None, limit)

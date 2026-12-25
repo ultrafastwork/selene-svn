@@ -11,18 +11,18 @@ use nsh_core::{
 use nsh_engine::EngineConfig;
 use nsh_testing::Headless;
 
-/// Starts Selene with no settings folder, so it remembers nothing.
+/// Starts Ultra SVN with no settings folder, so it remembers nothing.
 fn start() -> Headless {
     start_with(None)
 }
 
-/// Starts Selene with its settings in `support`, which stands for `%APPDATA%`.
+/// Starts Ultra SVN with its settings in `support`, which stands for `%APPDATA%`.
 fn start_in(support: &Path) -> Headless {
     start_with(Some(support))
 }
 
 fn start_with(support: Option<&Path>) -> Headless {
-    let mut config = EngineConfig::new(selene_svn::root());
+    let mut config = EngineConfig::new(ultra_svn::root());
     config.support_dir = support.map(Path::to_path_buf);
     // With real windows, as on the desktop.
     config.environment.os = Os::Windows;
@@ -75,7 +75,7 @@ fn explains_a_folder_that_is_not_a_working_copy() {
     let folder = tempfile::tempdir().unwrap();
     let mut app = start();
     open(&mut app, folder.path());
-    app.wait_for("Selene can't show this").unwrap();
+    app.wait_for("Ultra SVN can't show this").unwrap();
     assert!(app.shows(&format!(
         "{} is not a Subversion working copy.",
         folder.path().display()
@@ -93,7 +93,7 @@ fn a_folder_that_did_not_open_does_not_show_the_last_ones_place() {
     app.on_open_dialog(vec![plain.path().to_path_buf()])
         .unwrap();
     app.press("Open…").unwrap();
-    app.wait_for("Selene can't show this").unwrap();
+    app.wait_for("Ultra SVN can't show this").unwrap();
     assert!(!app.shows("^/  ·  r1"));
 
     // It comes back with the folder it belongs to.
@@ -119,7 +119,7 @@ fn a_folder_that_opened_is_remembered_in_a_settings_folder_of_its_own() {
     app.wait_for("9 changes").unwrap();
     drop(app);
     // Not in `default`, which every app without an id shares.
-    assert_eq!(names_in(support.path()), ["app.selene.svn"]);
+    assert_eq!(names_in(support.path()), ["app.ultra.svn"]);
 
     let mut app = start_in(support.path());
     app.wait_for("9 changes").unwrap();
@@ -134,7 +134,7 @@ fn a_folder_that_did_not_open_is_not_remembered() {
 
     let mut app = start_in(support.path());
     open(&mut app, plain.path());
-    app.wait_for("Selene can't show this").unwrap();
+    app.wait_for("Ultra SVN can't show this").unwrap();
     drop(app);
     let mut app = start_in(support.path());
     app.wait_for("Open a working copy").unwrap();
@@ -145,7 +145,7 @@ fn a_folder_that_did_not_open_is_not_remembered() {
     app.on_open_dialog(vec![plain.path().to_path_buf()])
         .unwrap();
     app.press("Open…").unwrap();
-    app.wait_for("Selene can't show this").unwrap();
+    app.wait_for("Ultra SVN can't show this").unwrap();
     drop(app);
     let mut app = start_in(support.path());
     app.wait_for("9 changes").unwrap();
@@ -338,7 +338,7 @@ fn the_window_waits_for_a_commit() {
     assert!(!app.screen().enabled("Refresh").unwrap());
     assert!(!app.screen().enabled("Open…").unwrap());
     app.press_window_close("main").unwrap();
-    app.wait_for("Selene closes when the commit is done.")
+    app.wait_for("Ultra SVN closes when the commit is done.")
         .unwrap();
     app.wait_until("closing", Duration::from_secs(20), |s| {
         !s.shows("Committing…")
@@ -478,11 +478,11 @@ fn the_window_waits_for_an_update() {
     app.press("id:update").unwrap();
     wait(&mut app, "id:stop");
     app.press_window_close("main").unwrap();
-    app.wait_for("Selene closes when the update is done.")
+    app.wait_for("Ultra SVN closes when the update is done.")
         .unwrap();
     relay.release();
     app.wait_until("closing", Duration::from_secs(20), |s| {
-        !s.shows("Selene closes when the update is done.")
+        !s.shows("Ultra SVN closes when the update is done.")
     })
     .unwrap();
     assert_eq!(app.window_ids().unwrap(), Vec::<String>::new());
@@ -495,7 +495,7 @@ fn a_server_that_does_not_answer_can_be_asked_again() {
     let away = fixture.repository().with_file_name("away");
     fs::rename(fixture.repository(), &away).unwrap();
     let mut app = start();
-    open_incoming(&mut app, &fixture, "Selene can't show what is new");
+    open_incoming(&mut app, &fixture, "Ultra SVN can't show what is new");
     // The local changes don't need the server.
     app.press("id:tab-changes").unwrap();
     app.wait_for("0 changes").unwrap();

@@ -1,10 +1,10 @@
 [package]
-name = "selene-svn"
+name = "ultra-svn"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "FSL-1.1-ALv2"
-repository = "https://github.com/ultrafastwork/selene-svn"
+repository = "https://github.com/ultrafastwork/ultra-svn"
 publish = false
 
 [workspace]
@@ -12,7 +12,7 @@ publish = false
 [dependencies]
 nsh-core = "0.11.0"
 # `editor` and `highlight` are what `DiffView` needs. The other default features
-# are left out, and so are the platforms' `net` and `svg`: Selene uses none.
+# are left out, and so are the platforms' `net` and `svg`: Ultra SVN uses none.
 nsh-base = { version = "0.11.0", default-features = false, features = ["editor", "highlight"] }
 env_logger = "0.11.13"
 log = "0.4.35"
@@ -62,7 +62,7 @@ name = "budget"
 path = "benches/budget/main.rs"
 harness = false
 
-# Failed tests still name the file and line in Selene.
+# Failed tests still name the file and line in Ultra SVN.
 [profile.dev]
 debug = "line-tables-only"
 

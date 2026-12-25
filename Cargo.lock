@@ -2899,25 +2899,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "selene-svn"
-version = "0.1.0"
-dependencies = [
- "env_logger",
- "log",
- "nsh-base",
- "nsh-core",
- "nsh-engine",
- "nsh-platform-linux",
- "nsh-platform-macos",
- "nsh-platform-windows",
- "nsh-testing",
- "quick-xml",
- "tempfile",
- "unicode-segmentation",
- "windows-sys 0.101.0",
-]
-
-[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3526,6 +3507,25 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "ultra-svn"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "log",
+ "nsh-base",
+ "nsh-core",
+ "nsh-engine",
+ "nsh-platform-linux",
+ "nsh-platform-macos",
+ "nsh-platform-windows",
+ "nsh-testing",
+ "quick-xml",
+ "tempfile",
+ "unicode-segmentation",
+ "windows-sys 0.101.0",
+]
 
 [[package]]
 name = "unicode-bidi"

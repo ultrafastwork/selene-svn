@@ -18,7 +18,7 @@ use super::{
     stamp::Stamp, update, xml,
 };
 
-/// The oldest client Selene runs: the first without CVE-2024-45720 (argument
+/// The oldest client Ultra SVN runs: the first without CVE-2024-45720 (argument
 /// injection on Windows) and CVE-2024-46901.
 pub const MIN_VERSION: Version = Version(1, 14, 5);
 
@@ -41,9 +41,9 @@ pub struct SvnCli {
 }
 
 impl SvnCli {
-    /// Finds the newest client installed. `SELENE_SVN` names one to use instead.
+    /// Finds the newest client installed. `ULTRA_SVN` names one to use instead.
     pub fn discover() -> Result<SvnCli, SvnError> {
-        if let Some(program) = env::var_os("SELENE_SVN") {
+        if let Some(program) = env::var_os("ULTRA_SVN") {
             return SvnCli::at(PathBuf::from(program));
         }
         let mut too_old = None;

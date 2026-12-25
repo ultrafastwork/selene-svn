@@ -34,7 +34,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
-      SELENE_SVN: C:\Program Files\TortoiseSVN\bin\svn.exe
+      ULTRA_SVN: C:\Program Files\TortoiseSVN\bin\svn.exe
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,7 +45,7 @@ jobs:
       # The tests fail without these, and never skip. This says why.
       - name: Check Subversion
         run: |
-          $bin = Split-Path $env:SELENE_SVN
+          $bin = Split-Path $env:ULTRA_SVN
           foreach ($name in 'svn', 'svnadmin', 'svnlook') {
             $program = Join-Path $bin "$name.exe"
             if (-not (Test-Path $program)) { throw "$program is missing" }

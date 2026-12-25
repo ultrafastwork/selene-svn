@@ -3,7 +3,7 @@
 use std::{cell::RefCell, fs, net::TcpListener, process::Command, thread, time::Duration};
 
 use crate::common::{Fixture, svn_program};
-use selene_svn::svn::{
+use ultra_svn::svn::{
     Cancel, Change, ChangeKind, CommitError, CommitProblem, CommitProgress, Committed, Diff,
     SvnBackend, SvnCli,
 };

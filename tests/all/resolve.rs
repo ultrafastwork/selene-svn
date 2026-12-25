@@ -10,9 +10,9 @@ use nsh_core::{
 use nsh_engine::EngineConfig;
 use nsh_testing::{DialogAnswer, Headless};
 
-/// Starts Selene with its settings in `support`, and opens `fixture`.
+/// Starts Ultra SVN with its settings in `support`, and opens `fixture`.
 fn start(fixture: &Fixture, support: Option<&Path>) -> Headless {
-    let mut config = EngineConfig::new(selene_svn::root());
+    let mut config = EngineConfig::new(ultra_svn::root());
     config.support_dir = support.map(Path::to_path_buf);
     config.environment.os = Os::Windows;
     config.viewport = size(px(1200.0), px(900.0));
@@ -86,7 +86,7 @@ fn each_conflict_is_decided_by_itself() {
     assert!(!fixture.wc.join("a.txt.mine").exists());
 
     // The versions from before are in the folder for settings, here.
-    let kept = support.path().join("app.selene.svn").join("kept");
+    let kept = support.path().join("app.ultra.svn").join("kept");
     let folder = fs::read_dir(kept).unwrap().next().unwrap().unwrap().path();
     assert_eq!(fs::read_to_string(folder.join("a.txt")).unwrap(), before);
 
@@ -214,7 +214,7 @@ fn choices_are_not_lost_without_a_question() {
 
     app.press_window_close("main").unwrap();
     let asked = app.pending_dialog().expect("a question").title.clone();
-    assert_eq!(asked.as_deref(), Some("Close Selene?"));
+    assert_eq!(asked.as_deref(), Some("Close Ultra SVN?"));
     app.answer_dialog(DialogAnswer::Press("Go back".into()))
         .unwrap();
     app.wait_for("1 conflict left to decide").unwrap();
@@ -266,7 +266,7 @@ fn a_conflict_of_properties_is_left_to_other_programs() {
     fixture.svn(&["propset", "color", "green", "a.txt"]);
     fixture.svn(&["update", "--accept", "postpone"]);
     let mut app = start(&fixture, None);
-    wait(&mut app, "Selene can't resolve this one yet");
+    wait(&mut app, "Ultra SVN can't resolve this one yet");
     app.wait_for("Its properties are in conflict.").unwrap();
     assert!(!app.shows("Mark as resolved"));
 }

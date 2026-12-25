@@ -1,7 +1,7 @@
 //! The backend against the real `svn`.
 
 use crate::common::{Fixture, svn_program};
-use selene_svn::svn::{Cancel, Change, ChangeKind, Diff, SvnBackend, SvnCli, SvnError};
+use ultra_svn::svn::{Cancel, Change, ChangeKind, Diff, SvnBackend, SvnCli, SvnError};
 
 fn client() -> SvnCli {
     SvnCli::at(svn_program()).unwrap()

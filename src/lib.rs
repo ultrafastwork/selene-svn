@@ -1,4 +1,4 @@
-//! Selene, a Subversion client.
+//! Ultra SVN, a Subversion client.
 
 mod lines;
 mod merge;
@@ -11,8 +11,8 @@ use nsh_core::{element::Root, prelude::*};
 
 pub use ui::App;
 
-/// Names Selene to Windows, and its settings folder: `%APPDATA%\app.selene.svn`.
-pub const APP_ID: &str = "app.selene.svn";
+/// Names Ultra SVN to Windows, and its settings folder: `%APPDATA%\app.ultra.svn`.
+pub const APP_ID: &str = "app.ultra.svn";
 
 /// The app to run. Without the id, NSH keeps the settings in a folder that every
 /// app without one shares.
@@ -21,7 +21,7 @@ pub fn root() -> Root {
 }
 
 /// The set `nsh` reads the root component from (`nsh.json` `"root"`).
-#[native_module("selene/native")]
+#[native_module("ultra-svn/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
 }

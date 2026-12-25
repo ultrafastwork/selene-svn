@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::common::{Fixture, svn_program};
-use selene_svn::svn::{
+use ultra_svn::svn::{
     Cancel, Change, ChangeKind, Diff, RevertError, RevertProblem, Reverted, Seen, SvnBackend,
     SvnCli, Swap, covered, find,
 };

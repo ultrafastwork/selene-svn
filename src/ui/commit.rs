@@ -317,7 +317,7 @@ pub fn panel(state: State, hidden: impl Fn() -> usize + Copy + 'static) -> impl 
                     move || commit.closing.get(),
                     || {
                         note(
-                            || "Selene closes when the commit is done.".to_owned(),
+                            || "Ultra SVN closes when the commit is done.".to_owned(),
                             palette::muted(),
                         )
                     },

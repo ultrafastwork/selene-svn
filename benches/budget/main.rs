@@ -31,7 +31,7 @@ mod budget {
         time::{Duration, Instant, SystemTime},
     };
 
-    use selene_svn::svn::{Cancel, SvnBackend, SvnCli};
+    use ultra_svn::svn::{Cancel, SvnBackend, SvnCli};
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
     use super::{
@@ -45,7 +45,7 @@ mod budget {
     /// The name of the largest working copy once 20,000 files are changed.
     const CHANGED: &str = "100,000, 20,000 changed";
 
-    // Where things are in Selene's window at its first size.
+    // Where things are in Ultra SVN's window at its first size.
     const SELECT_ALL: (i32, i32) = (24, 112);
     const FILTER: (i32, i32) = (160, 146);
     const FIRST_BOX: (i32, i32) = (24, 196);
@@ -59,14 +59,14 @@ mod budget {
         let asked = |name: &str| env::args().any(|a| a == name);
         let parts = ["small", "sizes", "changed"];
         let part = |name: &str| asked(name) || !parts.iter().any(|p| asked(p));
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("selene-budget");
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ultra-svn-budget");
         let copies = Copies::make(root, asked("--keep"))?;
         fs::create_dir_all(copies.path(SETTINGS))?;
         println!("Power: {}\n", power());
         println!("| Measured | Median | Slowest | Runs |\n|---|---|---|---|");
 
         if part("small") {
-            selene_small(&copies)?;
+            ultra_small(&copies)?;
             if asked("--tortoise") {
                 tortoise_diff(&copies)?;
             }
@@ -90,7 +90,7 @@ mod budget {
             copies.change(false)?;
             subversion(&copies, LARGEST, CHANGED, 20_000)?;
             reopen(&copies, LARGEST, CHANGED)?;
-            selene_large(&copies)?;
+            ultra_large(&copies)?;
             if asked("--tortoise") {
                 tortoise(&copies, LARGEST, CHANGED)?;
             }
@@ -163,9 +163,9 @@ mod budget {
         row(&format!("`svn status`: {label}"), repeat(3, check)?);
         Ok(())
     }
-    /// The app to measure: the one just built, or the one `SELENE_EXE` names.
+    /// The app to measure: the one just built, or the one `ULTRA_SVN_EXE` names.
     fn program() -> OsString {
-        env::var_os("SELENE_EXE").unwrap_or_else(|| env!("CARGO_BIN_EXE_selene-svn").into())
+        env::var_os("ULTRA_SVN_EXE").unwrap_or_else(|| env!("CARGO_BIN_EXE_ultra-svn").into())
     }
 
     /// TortoiseSVN's two windows that list local changes, opened as Explorer does.
@@ -220,10 +220,10 @@ mod budget {
         Ok(())
     }
 
-    /// Starts the real Selene with settings of its own, as if `folder` was the last
+    /// Starts the real Ultra SVN with settings of its own, as if `folder` was the last
     /// one opened.
-    fn selene(copies: &Copies, folder: Option<&Path>) -> io::Result<App> {
-        let settings = copies.path(SETTINGS).join(selene_svn::APP_ID);
+    fn ultra(copies: &Copies, folder: Option<&Path>) -> io::Result<App> {
+        let settings = copies.path(SETTINGS).join(ultra_svn::APP_ID);
         if settings.exists() {
             fs::remove_dir_all(&settings)?;
         }
@@ -235,26 +235,26 @@ mod budget {
         App::start(
             Command::new(program())
                 .env("APPDATA", copies.path(SETTINGS))
-                .env("SELENE_SVN", svn_program())
+                .env("ULTRA_SVN", svn_program())
                 .env("NSH_FPS", "0")
                 .env("RUST_LOG", "warn"),
         )
     }
 
-    fn selene_small(copies: &Copies) -> io::Result<()> {
-        let times = repeat(5, || selene(copies, None)?.opened(LIMIT))?;
-        row("Selene: start", times);
-        let times = repeat(5, || selene(copies, None)?.drawn(LIMIT))?;
-        row("Selene: start, without the animation", times);
+    fn ultra_small(copies: &Copies) -> io::Result<()> {
+        let times = repeat(5, || ultra(copies, None)?.opened(LIMIT))?;
+        row("Ultra SVN: start", times);
+        let times = repeat(5, || ultra(copies, None)?.drawn(LIMIT))?;
+        row("Ultra SVN: start, without the animation", times);
 
-        let app = selene(copies, Some(&copies.big()))?;
+        let app = ultra(copies, Some(&copies.big()))?;
         app.opened(LIMIT)?;
         // The 1 MB file is the second row, and the short one the first.
         for (what, first) in [("first time", true), ("again", false)] {
             let mut times = Vec::new();
             for _ in 0..11 {
                 if first {
-                    // As if Subversion wrote to it, so Selene has to ask for the text.
+                    // As if Subversion wrote to it, so Ultra SVN has to ask for the text.
                     fs::File::options()
                         .write(true)
                         .open(copies.big().join(".svn").join("wc.db"))?
@@ -264,11 +264,11 @@ mod budget {
                 app.time(LIMIT, |w| click(w, FIRST_ROW))?;
             }
             row(
-                &format!("Selene: diff of a 1 MB file, {what}"),
+                &format!("Ultra SVN: diff of a 1 MB file, {what}"),
                 times.split_off(1),
             );
         }
-        // The short file shows now. Without Refresh, Selene doesn't see a new text.
+        // The short file shows now. Without Refresh, Ultra SVN doesn't see a new text.
         let mut times = Vec::new();
         for at in 0..6 {
             let file = copies.big().join("a.txt");
@@ -277,33 +277,33 @@ mod budget {
                 click(w, REFRESH);
             })?);
         }
-        row("Selene: Refresh after saving a file", times.split_off(1));
+        row("Ultra SVN: Refresh after saving a file", times.split_off(1));
         app.time(LIMIT, |w| click(w, SECOND_ROW))?;
-        resources("Selene, 1 MB diff open", &app);
+        resources("Ultra SVN, 1 MB diff open", &app);
         drop(app);
 
         let app = frames(copies, &copies.big())?;
         app.time(LIMIT, |w| click(w, SECOND_ROW))?;
-        scroll("Selene: scrolling the 1 MB diff", &app, DIFF)
+        scroll("Ultra SVN: scrolling the 1 MB diff", &app, DIFF)
     }
 
     fn reopen(copies: &Copies, folder: &str, label: &str) -> io::Result<()> {
         let folder = copies.path(folder);
-        let times = repeat(3, || selene(copies, Some(&folder))?.opened(LIMIT))?;
-        row(&format!("Selene: start and read {label}"), times);
-        let app = selene(copies, Some(&folder))?;
+        let times = repeat(3, || ultra(copies, Some(&folder))?.opened(LIMIT))?;
+        row(&format!("Ultra SVN: start and read {label}"), times);
+        let app = ultra(copies, Some(&folder))?;
         app.opened(LIMIT)?;
-        resources(&format!("Selene, {label}"), &app);
+        resources(&format!("Ultra SVN, {label}"), &app);
         Ok(())
     }
 
-    fn selene_large(copies: &Copies) -> io::Result<()> {
+    fn ultra_large(copies: &Copies) -> io::Result<()> {
         let folder = copies.path(LARGEST);
-        let app = selene(copies, Some(&folder))?;
+        let app = ultra(copies, Some(&folder))?;
         app.opened(LIMIT)?;
         let each = |what: &str, act: &dyn Fn(windows_sys::Win32::Foundation::HWND)| {
             let times = repeat(6, || app.time(LIMIT, act))?;
-            row(&format!("Selene, 20,000 changes: {what}"), times);
+            row(&format!("Ultra SVN, 20,000 changes: {what}"), times);
             io::Result::Ok(())
         };
         each("tick one", &|w| click(w, FIRST_BOX))?;
@@ -317,21 +317,21 @@ mod budget {
             types.push(app.time(LIMIT, backspace)?);
         }
         row(
-            "Selene, 20,000 changes: type in the filter",
+            "Ultra SVN, 20,000 changes: type in the filter",
             types.split_off(2),
         );
         drop(app);
         let app = frames(copies, &folder)?;
-        scroll("Selene: scrolling 20,000 changes", &app, LIST)
+        scroll("Ultra SVN: scrolling 20,000 changes", &app, LIST)
     }
 
-    /// Selene with NSH's own frame counter on.
+    /// Ultra SVN with NSH's own frame counter on.
     fn frames(copies: &Copies, folder: &Path) -> io::Result<App> {
-        drop(selene(copies, Some(folder))?);
+        drop(ultra(copies, Some(folder))?);
         let app = App::start(
             Command::new(program())
                 .env("APPDATA", copies.path(SETTINGS))
-                .env("SELENE_SVN", svn_program())
+                .env("ULTRA_SVN", svn_program())
                 .env("NSH_FPS", "hidden")
                 .env("RUST_LOG", "nsh::fps=info"),
         )?;

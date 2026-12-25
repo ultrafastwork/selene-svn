@@ -12,7 +12,7 @@ use nsh_engine::EngineConfig;
 use nsh_testing::Headless;
 
 fn open(folder: &Path) -> Headless {
-    let mut config = EngineConfig::new(selene_svn::root());
+    let mut config = EngineConfig::new(ultra_svn::root());
     config.support_dir = None;
     config.environment.os = Os::Windows;
     config.viewport = size(px(1200.0), px(780.0));
@@ -98,7 +98,7 @@ fn a_server_that_does_not_answer_can_be_asked_for_the_log_again() {
     fs::rename(fixture.repository(), &away).unwrap();
     let mut app = open(&fixture.wc);
     app.press("id:tab-log").unwrap();
-    wait(&mut app, "Selene can't show the log");
+    wait(&mut app, "Ultra SVN can't show the log");
     app.press("id:tab-changes").unwrap();
     app.wait_for("0 changes").unwrap();
     fs::rename(&away, fixture.repository()).unwrap();

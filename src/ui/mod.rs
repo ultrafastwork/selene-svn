@@ -230,7 +230,7 @@ pub fn App() -> impl IntoElement {
     let reverts = Reverts::new();
     app_window()
         .id("main")
-        .title("Selene".to_owned())
+        .title("Ultra SVN".to_owned())
         .attributes(attributes)
         // What changes the working copy has to end before the window goes, or nobody
         // sees how it went. Choices that would be lost are asked about.
@@ -297,7 +297,10 @@ fn header(state: State) -> impl IntoElement {
     let name = move || {
         let folder = state.folder.get();
         let name = folder.as_deref().and_then(|f| f.file_name());
-        name.map_or_else(|| "Selene".to_owned(), |n| n.to_string_lossy().into_owned())
+        name.map_or_else(
+            || "Ultra SVN".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        )
     };
     let place = move || {
         working_copy.get().map_or_else(String::new, |w| {
@@ -474,7 +477,7 @@ fn welcome(state: State) -> impl IntoElement {
 fn problem(state: State, message: String) -> impl IntoElement {
     centered()
         .child(
-            text("Selene can't show this")
+            text("Ultra SVN can't show this")
                 .text_xl()
                 .font_weight(FontWeight::SEMIBOLD),
         )

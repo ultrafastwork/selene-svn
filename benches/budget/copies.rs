@@ -193,9 +193,9 @@ impl Drop for Copies {
     }
 }
 
-/// `SELENE_SVN`, or TortoiseSVN's.
+/// `ULTRA_SVN`, or TortoiseSVN's.
 pub fn svn_program() -> PathBuf {
-    env::var_os("SELENE_SVN").map_or_else(
+    env::var_os("ULTRA_SVN").map_or_else(
         || Path::new(r"C:\Program Files\TortoiseSVN\bin\svn.exe").to_path_buf(),
         PathBuf::from,
     )

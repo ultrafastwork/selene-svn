@@ -100,7 +100,7 @@ pub enum RevertProblem {
     InUse,
     NotKept,
     NotWritten,
-    /// Selene can't take this back safely. The detail says why.
+    /// Ultra SVN can't take this back safely. The detail says why.
     Unsupported,
     Failed,
     Partly,
@@ -124,7 +124,7 @@ impl RevertProblem {
                 "Close it there, then try again.",
             ),
             RevertProblem::NotKept => (
-                format!("Selene couldn't keep a copy of {name}, so nothing was reverted."),
+                format!("Ultra SVN couldn't keep a copy of {name}, so nothing was reverted."),
                 "",
             ),
             RevertProblem::NotWritten => (
@@ -132,7 +132,7 @@ impl RevertProblem {
                 "",
             ),
             RevertProblem::Unsupported => (
-                format!("Selene can't revert {name} safely, so nothing changed."),
+                format!("Ultra SVN can't revert {name} safely, so nothing changed."),
                 "",
             ),
             RevertProblem::Failed => (format!("Subversion couldn't revert {name}."), ""),
@@ -627,7 +627,7 @@ fn describe(folder: &Path, steps: &[Step]) -> io::Result<()> {
     if steps.iter().all(plain) {
         return Ok(());
     }
-    let mut text = String::from("Selene reverted these changes.\n");
+    let mut text = String::from("Ultra SVN reverted these changes.\n");
     for Step {
         change,
         about,
