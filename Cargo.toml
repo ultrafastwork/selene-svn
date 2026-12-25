@@ -62,6 +62,14 @@ name = "budget"
 path = "benches/budget/main.rs"
 harness = false
 
+# Failed tests still name the file and line in Selene.
+[profile.dev]
+debug = "line-tables-only"
+
+# NSH's debug info would take gigabytes; backtraces still name its functions.
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
