@@ -12,7 +12,10 @@ use quick_xml::{
     reader::Reader,
 };
 
-use super::{Change, ChangeKind, Revision, SvnError, Touched, WorkingCopy, conflict::Recorded};
+use super::{
+    Change, ChangeKind, Held, Lock, Revision, Status, SvnError, Touched, WorkingCopy,
+    conflict::Recorded,
+};
 
 fn bad(error: impl std::fmt::Display) -> SvnError {
     SvnError::BadOutput(error.to_string())
@@ -30,24 +33,75 @@ fn attribute(tag: &BytesStart<'_>, name: &str) -> Result<Option<String>, SvnErro
     }
 }
 
-/// Reads `svn status --xml`, keeping only what changed.
-pub fn status(input: impl BufRead, root: &Path) -> Result<Vec<Change>, SvnError> {
+/// Takes a `<lock>` together from the events in it.
+#[derive(Default)]
+struct LockReader {
+    lock: Option<Lock>,
+    text: String,
+}
+
+impl LockReader {
+    /// Gives the lock at its end.
+    fn read(&mut self, event: &Event<'_>) -> Result<Option<Lock>, SvnError> {
+        if let Event::Start(tag) = event
+            && tag.name().as_ref() == "lock"
+        {
+            self.lock = Some(Lock::default());
+        }
+        let Some(lock) = &mut self.lock else {
+            return Ok(None);
+        };
+        match event {
+            Event::Start(_) => self.text.clear(),
+            // `svn` ends its lines with CR LF.
+            Event::Text(part) => self.text.extend(part.chars().filter(|c| *c != '\r')),
+            Event::GeneralRef(entity) => resolve_entity(entity, &mut self.text)?,
+            Event::End(tag) => {
+                let text = std::mem::take(&mut self.text);
+                match tag.name().as_ref() {
+                    "token" => lock.token = text,
+                    "owner" => lock.owner = text,
+                    "comment" => lock.comment = text.trim().to_owned(),
+                    "created" => lock.created = text,
+                    "lock" => return Ok(self.lock.take()),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+}
+
+/// Reads `svn status --xml`, keeping only what changed and what is locked.
+pub fn status(input: impl BufRead, root: &Path) -> Result<Status, SvnError> {
     let mut reader = Reader::from_reader(input);
     let mut buffer = Vec::new();
     let mut changes = Vec::new();
-    let mut path = None;
+    let (mut locked, mut held, mut lock) = (false, Vec::new(), LockReader::default());
+    let mut path = None::<String>;
     let mut target = String::new();
     let mut finished = false;
     loop {
-        match reader.read_event_into(&mut buffer).map_err(bad)? {
+        let event = reader.read_event_into(&mut buffer).map_err(bad)?;
+        if let Some(lock) = lock.read(&event)?
+            && let Some(path) = &path
+        {
+            held.push(Held {
+                path: relative(path, root),
+                lock,
+            });
+        }
+        match event {
             Event::Start(tag) | Event::Empty(tag) => match tag.name().as_ref() {
                 "target" => {
                     target = relative(&attribute(&tag, "path")?.unwrap_or_default(), root);
                 }
                 "entry" => path = attribute(&tag, "path")?,
                 "wc-status" => {
-                    if let Some(path) = path.take()
-                        && let Some(mut change) = change(&tag, &path, root)?
+                    locked = locked || attribute(&tag, "wc-locked")?.as_deref() == Some("true");
+                    if let Some(path) = &path
+                        && let Some(mut change) = change(&tag, path, root)?
                     {
                         for half in [&mut change.moved_from, &mut change.moved_to] {
                             *half = half.take().map(|path| outside(path, &target));
@@ -67,7 +121,42 @@ pub fn status(input: impl BufRead, root: &Path) -> Result<Vec<Change>, SvnError>
         return Err(bad("the status list ended early"));
     }
     changes.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(changes)
+    held.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(Status {
+        changes,
+        locked,
+        held,
+    })
+}
+
+/// The state of each item in `svn status --verbose --xml`, and whether it is locked here.
+pub fn states(
+    input: impl BufRead,
+    root: &Path,
+) -> Result<HashMap<String, (String, bool)>, SvnError> {
+    let mut reader = Reader::from_reader(input);
+    let mut buffer = Vec::new();
+    let (mut found, mut path) = (HashMap::<String, (String, bool)>::new(), String::new());
+    loop {
+        match reader.read_event_into(&mut buffer).map_err(bad)? {
+            Event::Start(tag) | Event::Empty(tag) => match tag.name().as_ref() {
+                "entry" => path = relative(&attribute(&tag, "path")?.unwrap_or_default(), root),
+                "wc-status" => {
+                    let item = attribute(&tag, "item")?.unwrap_or_default();
+                    found.insert(path.clone(), (item, false));
+                }
+                "lock" => {
+                    if let Some((_, locked)) = found.get_mut(&path) {
+                        *locked = true;
+                    }
+                }
+                _ => {}
+            },
+            Event::Eof => return Ok(found),
+            _ => {}
+        }
+        buffer.clear();
+    }
 }
 
 /// The paths in `svn status --xml` whose state `keep` accepts, sorted.
@@ -157,7 +246,7 @@ pub fn properties(
         match reader.read_event_into(&mut buffer).map_err(bad)? {
             Event::Start(tag) => match tag.name().as_ref() {
                 "target" => path = relative(&attribute(&tag, "path")?.unwrap_or_default(), root),
-                "property" => {
+                "property" | "inherited_property" => {
                     name = attribute(&tag, "name")?.unwrap_or_default();
                     encoded = attribute(&tag, "encoding")?.is_some();
                     text.clear();
@@ -167,7 +256,7 @@ pub fn properties(
             // `svn` ends its lines with CR LF. A CR of the value itself is an entity.
             Event::Text(part) => text.extend(part.chars().filter(|c| *c != '\r')),
             Event::GeneralRef(entity) => resolve_entity(&entity, &mut text)?,
-            Event::End(tag) if tag.name().as_ref() == "property" => {
+            Event::End(tag) if matches!(tag.name().as_ref(), "property" | "inherited_property") => {
                 let value = match encoded {
                     true => base64(&text).ok_or_else(|| bad("a property can't be read"))?,
                     false => std::mem::take(&mut text).into_bytes(),
@@ -214,6 +303,8 @@ pub struct Updates {
     /// What the server changed, sorted by path, and the revision each item has here.
     /// A folder is among them, as modified, when anything in it is.
     pub items: Vec<(Change, u64)>,
+    /// What is locked: here, and on the server.
+    pub locks: Vec<(String, Option<Lock>, Option<Lock>)>,
     pub externals: bool,
 }
 
@@ -224,11 +315,27 @@ pub fn updates(input: impl BufRead, root: &Path) -> Result<Updates, SvnError> {
     let (mut path, mut base) = (String::new(), 0);
     let (mut locals, mut items) = (Vec::new(), Vec::new());
     let (mut revision, mut externals) = (None, false);
+    let (mut lock, mut here, mut on_server) = (LockReader::default(), None, false);
+    let mut locks = Vec::new();
     let number = |tag: &BytesStart<'_>| {
         Ok::<_, SvnError>(attribute(tag, "revision")?.and_then(|r| r.parse().ok()))
     };
     loop {
-        match reader.read_event_into(&mut buffer).map_err(bad)? {
+        let event = reader.read_event_into(&mut buffer).map_err(bad)?;
+        match lock.read(&event)? {
+            Some(lock) if on_server => {
+                locks.push((relative(&path, root), here.take(), Some(lock)));
+            }
+            Some(lock) => here = Some(lock),
+            None => {}
+        }
+        match event {
+            Event::End(tag) if tag.name().as_ref() == "entry" => {
+                if let Some(here) = here.take() {
+                    locks.push((relative(&path, root), Some(here), None));
+                }
+                on_server = false;
+            }
             Event::Start(tag) | Event::Empty(tag) => match tag.name().as_ref() {
                 "entry" => path = attribute(&tag, "path")?.unwrap_or_default(),
                 "wc-status" => {
@@ -237,6 +344,7 @@ pub fn updates(input: impl BufRead, root: &Path) -> Result<Updates, SvnError> {
                     locals.extend(change(&tag, &path, root)?);
                 }
                 "repos-status" => {
+                    on_server = true;
                     if let Some(change) = change(&tag, &path, root)? {
                         items.push((change, base));
                     }
@@ -251,7 +359,9 @@ pub fn updates(input: impl BufRead, root: &Path) -> Result<Updates, SvnError> {
     }
     locals.sort_by(|a, b| a.path.cmp(&b.path));
     items.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+    locks.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(Updates {
+        locks,
         revision: revision.ok_or_else(|| bad("the list of updates ended early"))?,
         locals,
         items,
@@ -581,7 +691,7 @@ mod tests {
         let xml = format!(
             r#"<?xml version="1.0"?><status><target path="wc">{entries}</target></status>"#
         );
-        status(xml.as_bytes(), Path::new(ROOT)).unwrap()
+        status(xml.as_bytes(), Path::new(ROOT)).unwrap().changes
     }
 
     #[test]
@@ -643,6 +753,50 @@ mod tests {
             status(xml.as_bytes(), Path::new(ROOT)),
             Err(SvnError::BadOutput(_))
         ));
+    }
+
+    const LOCK: &str = "<lock>\r\n<token>opaque:1</token><owner>ana</owner>\r\n<comment>two\r\nlines &amp; more</comment><created>2026-01-02T03:04:05.000000Z</created></lock>";
+
+    #[test]
+    fn locks_are_read_with_the_changes() {
+        let xml = format!(
+            r#"<status><target path="."><entry path="a.txt"><wc-status item="normal" props="none">{LOCK}</wc-status></entry>
+            <entry path="."><wc-status item="normal" props="none" wc-locked="true"/></entry></target></status>"#
+        );
+        let found = status(xml.as_bytes(), Path::new(ROOT)).unwrap();
+        assert!(found.changes.is_empty() && found.locked);
+        assert_eq!(found.held[0].path, "a.txt");
+        let lock = &found.held[0].lock;
+        assert_eq!((&*lock.owner, &*lock.token), ("ana", "opaque:1"));
+        assert_eq!(lock.comment, "two\nlines & more");
+        let states = states(xml.as_bytes(), Path::new(ROOT)).unwrap();
+        assert_eq!(states["a.txt"], ("normal".to_owned(), true));
+    }
+
+    #[test]
+    fn locks_here_and_on_the_server_are_told_apart() {
+        let here =
+            format!(r#"<wc-status item="normal" props="none" revision="1">{LOCK}</wc-status>"#);
+        let there = format!(r#"<repos-status item="none" props="none">{LOCK}</repos-status>"#);
+        let free = r#"<wc-status item="normal" props="none" revision="1"/>"#;
+        let xml = format!(
+            r#"<status><target path="."><entry path="broken">{here}</entry><entry path="mine">{here}{there}</entry>
+            <entry path="other">{free}{there}</entry><against revision="3"/></target></status>"#
+        );
+        let found = updates(xml.as_bytes(), Path::new(ROOT)).unwrap();
+        let found: Vec<_> = found
+            .locks
+            .iter()
+            .map(|(path, here, there)| (path.as_str(), here.is_some(), there.is_some()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("broken", true, false),
+                ("mine", true, true),
+                ("other", false, true)
+            ]
+        );
     }
 
     #[test]

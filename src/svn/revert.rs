@@ -16,7 +16,7 @@ use std::{
 };
 
 use super::{
-    Cancel, Change, ChangeKind, SvnCli, SvnError,
+    Cancel, Change, ChangeKind, SvnCli, SvnError, cleanup,
     cli::{local, read_limited, target},
     commit, decode,
     files::{self, New, Sum, free, put, sum},
@@ -103,11 +103,17 @@ pub enum RevertProblem {
     /// Ultra SVN can't take this back safely. The detail says why.
     Unsupported,
     Failed,
+    /// An interrupted operation left the working copy locked.
+    WorkingCopyLocked,
     Partly,
     /// The file changed after the revert.
     ChangedAfter,
     UndoInUse,
     NotUndone,
+    /// An ignore rule couldn't be written.
+    RuleFailed,
+    /// The ignore rules changed after that.
+    RuleChangedAfter,
 }
 
 impl RevertProblem {
@@ -136,6 +142,18 @@ impl RevertProblem {
                 "",
             ),
             RevertProblem::Failed => (format!("Subversion couldn't revert {name}."), ""),
+            RevertProblem::WorkingCopyLocked => (
+                "The working copy is locked, so nothing changed.".to_owned(),
+                "An earlier operation was interrupted, or another Subversion program is at work.",
+            ),
+            RevertProblem::RuleFailed => (
+                format!("Subversion couldn't change the ignore rules of {name}."),
+                "",
+            ),
+            RevertProblem::RuleChangedAfter => (
+                format!("The ignore rules of {name} changed after that, so nothing was written."),
+                "Change them with \"Ignored files\", or revert the folder's properties.",
+            ),
             RevertProblem::Partly => (
                 format!("Only a part of {name} was reverted."),
                 "The versions from before are kept.",
@@ -178,7 +196,11 @@ impl RevertError {
 
 impl From<SvnError> for RevertError {
     fn from(error: SvnError) -> RevertError {
-        RevertError::new(RevertProblem::Failed, error)
+        let problem = match &error {
+            SvnError::Failed(text) if cleanup::is_locked(text) => RevertProblem::WorkingCopyLocked,
+            _ => RevertProblem::Failed,
+        };
+        RevertError::new(problem, error)
     }
 }
 
@@ -294,7 +316,7 @@ fn status(svn: &SvnCli, root: &Path, items: &[Change]) -> Result<Vec<Change>, Sv
     let paths: Vec<&str> = tops.iter().map(|c| c.path.as_str()).collect();
     let mut found = Vec::new();
     ask(svn, root, &args, &paths, |out| {
-        found.extend(xml::status(BufReader::new(out), root)?);
+        found.extend(xml::status(BufReader::new(out), root)?.changes);
         Ok(())
     })?;
     found.sort_by(|a, b| a.path.cmp(&b.path));
@@ -304,7 +326,7 @@ fn status(svn: &SvnCli, root: &Path, items: &[Change]) -> Result<Vec<Change>, Sv
 }
 
 /// The files in `folder`, or `folder` itself when it is one, sorted.
-fn walk(folder: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
+pub(super) fn walk(folder: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
     if folder.is_file() {
         found.push(folder.to_path_buf());
         return Ok(());
@@ -651,9 +673,9 @@ fn describe(folder: &Path, steps: &[Step]) -> io::Result<()> {
     fs::write(folder.join("About this revert.txt"), text)
 }
 
-fn cleanup(svn: &SvnCli, root: &Path) {
+fn clean_up(svn: &SvnCli, root: &Path, error: &RevertError) {
     // It may have left the working copy locked, with its last steps in a list.
-    if let Err(error) = run(svn, root, words(&["cleanup", "--non-interactive", "."])) {
+    if let Err(error) = cleanup::after(svn, root, Some(&error.detail)) {
         log::warn!("could not clean up: {error}");
     }
 }
@@ -666,7 +688,7 @@ pub(super) fn revert(
     seen: &Seen,
     kept: &Path,
 ) -> Result<Reverted, RevertError> {
-    use RevertProblem::{Changed, Failed, InUse, NotKept, Partly};
+    use RevertProblem::{Changed, InUse, NotKept, Partly};
     let versioned = |changes: &[Change]| -> Vec<Change> {
         let loose = [ChangeKind::Unversioned, ChangeKind::BesideConflict];
         let changes = changes.iter().filter(|c| !loose.contains(&c.kind));
@@ -705,8 +727,8 @@ pub(super) fn revert(
 
     let digest_before = digest(&touched_now).ok();
     let result = svn_revert(svn, root, items);
-    if result.is_err() {
-        cleanup(svn, root);
+    if let Err(error) = &result {
+        clean_up(svn, root, error);
     }
     // From here on something may be gone, so an error has to say where the copies are.
     let partly = |detail: String| RevertError {
@@ -736,7 +758,7 @@ pub(super) fn revert(
         Err(error)
             if versioned(&after) == items && left.as_ref().ok() == digest_before.as_ref() =>
         {
-            return Err(nothing_done(RevertError::new(Failed, error.detail)));
+            return Err(nothing_done(error));
         }
         Err(error) => Some(error.detail),
         Ok(()) => None,
@@ -802,8 +824,8 @@ pub(super) fn undo(svn: &SvnCli, root: &Path, reverted: &Reverted) -> Result<(),
     }
 
     let result = replay(svn, root, items, &changes);
-    if result.is_err() {
-        cleanup(svn, root);
+    if let Err(error) = &result {
+        clean_up(svn, root, error);
     }
     let now = status(svn, root, &changes).map_err(|e| error(NotUndone, e.to_string()))?;
     let same = now

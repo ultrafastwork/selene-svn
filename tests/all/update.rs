@@ -144,7 +144,8 @@ fn an_update_brings_what_was_shown_and_keeps_local_work() {
         updated,
         Updated {
             conflicts: 2,
-            skipped: 0
+            skipped: 0,
+            lost: Vec::new()
         }
     );
     let theirs = LINES.replace("1\n", "theirs\n");

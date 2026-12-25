@@ -32,7 +32,7 @@ fn pick(changes: &[Change], paths: &[&str]) -> Vec<Change> {
 
 fn commit(fixture: &Fixture, paths: &[&str], message: &str) -> Result<Committed, CommitError> {
     let ticked = pick(&status(fixture), paths);
-    client().commit(&fixture.wc, &ticked, message, &|_| {})
+    client().commit(&fixture.wc, &ticked, message, false, &|_| {})
 }
 
 #[test]
@@ -42,7 +42,9 @@ fn commits_only_what_is_ticked() {
     let ticked = pick(&changes, &["src/main.rs", "added.txt", "gone.txt"]);
     let seen = RefCell::new(Vec::new());
     let done = client()
-        .commit(&fixture.wc, &ticked, "some", &|p| seen.borrow_mut().push(p))
+        .commit(&fixture.wc, &ticked, "some", false, &|p| {
+            seen.borrow_mut().push(p)
+        })
         .unwrap();
 
     assert_eq!((done.revision, done.warning), (Some(2), None));
@@ -327,7 +329,7 @@ fn a_file_that_went_missing_is_not_deleted_unasked() {
     let ticked = pick(&status(&fixture), &["src/main.rs"]);
     fs::remove_file(fixture.wc.join("src/main.rs")).unwrap();
     let error = client()
-        .commit(&fixture.wc, &ticked, "m", &|_| {})
+        .commit(&fixture.wc, &ticked, "m", false, &|_| {})
         .unwrap_err();
     assert_eq!(error.problem, CommitProblem::Changed);
     assert_eq!(fixture.youngest(), 1);

@@ -3,14 +3,23 @@
 mod changes;
 mod commit;
 mod diff;
+mod ignore;
 mod incoming;
+mod locks;
 mod log;
 mod palette;
 mod prompts;
+mod remove;
 mod resolve;
 mod revert;
+mod tools;
 
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
 use nsh_base::{ButtonElement, button, h_resizable, resizable_panel, title_bar};
 use nsh_core::{
@@ -24,15 +33,17 @@ use nsh_core::{
 
 use crate::{
     recent,
-    svn::{Cancel, CancelOnDrop, Change, SvnBackend, SvnCli, SvnError, WorkingCopy},
+    svn::{Cancel, CancelOnDrop, Change, Lock, Stamp, SvnBackend, SvnCli, SvnError, WorkingCopy},
 };
 
 use commit::Commit;
 use incoming::Update;
+use locks::Mark;
 use log::Log;
 use prompts::Prompts;
 use resolve::Resolve;
 use revert::Reverts;
+use tools::Tools;
 
 type Client = Arc<dyn SvnBackend>;
 
@@ -41,6 +52,12 @@ type Client = Arc<dyn SvnBackend>;
 struct Snapshot {
     working_copy: Rc<WorkingCopy>,
     changes: Rc<Vec<Change>>,
+    /// An operation was interrupted, or is at work.
+    locked: bool,
+    /// The locks of this working copy, by path.
+    held: Rc<HashMap<String, Lock>>,
+    /// The state of what Subversion knows, from just before.
+    stamp: Option<Stamp>,
 }
 
 /// What the list at the left holds.
@@ -70,17 +87,24 @@ struct State {
     log_loaded: log::Loaded,
     resolve: Resolve,
     reverts: Reverts,
+    tools: Tools,
+    /// The files that are read-only until they are locked.
+    needed: Resource<Rc<HashSet<String>>, SvnError>,
+    /// What is known about locks, by path.
+    locks: Memo<Rc<HashMap<String, Mark>>>,
     prompts: Prompts,
     window: Stored<WindowRef>,
 }
 
 impl State {
+    #[expect(clippy::too_many_arguments, reason = "each is a part of the state")]
     fn new(
         commit: Commit,
         update: Update,
         log: Log,
         resolve: Resolve,
         reverts: Reverts,
+        tools: Tools,
         window: WindowRef,
         settings: Option<PathBuf>,
     ) -> State {
@@ -101,9 +125,10 @@ impl State {
             move || Some((client.get()?, folder.get()?)),
             move |(client, folder), _| async move {
                 let root = folder.clone();
-                let (working_copy, changes) = in_background(move |cancel| {
+                let (stamp, working_copy, status) = in_background(move |cancel| {
+                    let stamp = Stamp::of(&root);
                     let working_copy = client.info(&root, cancel)?;
-                    Ok((working_copy, client.status(&root, cancel)?))
+                    Ok((stamp, working_copy, client.look(&root, cancel)?))
                 })
                 .await?;
                 if chosen
@@ -114,11 +139,42 @@ impl State {
                 }
                 Ok(Snapshot {
                     working_copy: Rc::new(working_copy),
-                    changes: Rc::new(changes),
+                    changes: Rc::new(status.changes),
+                    locked: status.locked,
+                    held: Rc::new(
+                        status
+                            .held
+                            .into_iter()
+                            .map(|held| (held.path, held.lock))
+                            .collect(),
+                    ),
+                    stamp,
                 })
             },
         );
         let tab = signal(Tab::Changes);
+        let loaded = update.load(client, folder);
+        // An edit of a file doesn't change what needs a lock, so it isn't read again.
+        let known = computed(move || {
+            snapshot.with(|s| {
+                let s = s?;
+                Some((s.working_copy.path.clone(), s.stamp.clone()))
+            })
+        });
+        let needed = resource(
+            move || Some((client.get()?, known.get()?.0)),
+            |(client, root), _| async move {
+                let found = in_background(move |cancel| client.needing_lock(&root, cancel)).await?;
+                Ok(Rc::new(found.into_iter().collect::<HashSet<_>>()))
+            },
+        );
+        let locks = computed(move || {
+            let held = snapshot.get().map(|s| s.held).unwrap_or_default();
+            let needed = needed.get().unwrap_or_default();
+            let server = loaded.answer_for(folder);
+            let server = server.as_ref().map_or(&[][..], |answer| &answer.locks);
+            Rc::new(locks::marks(&held, &needed, server))
+        });
         State {
             client,
             folder,
@@ -129,11 +185,14 @@ impl State {
             commit,
             tab,
             update,
-            loaded: update.load(client, folder),
+            loaded,
             log,
             log_loaded: log::load(log, client, tab),
             resolve,
             reverts,
+            tools,
+            needed,
+            locks,
             prompts,
             window: stored(window),
         }
@@ -152,6 +211,7 @@ impl State {
             || self.update.running()
             || self.resolve.running()
             || self.reverts.running()
+            || self.tools.running()
     }
 
     /// The change whose diff shows.
@@ -196,6 +256,7 @@ impl State {
                         self.log.folder_changed();
                         self.resolve.folder_changed();
                         self.reverts.folder_changed();
+                        self.tools.folder_changed();
                         self.folder.set(Some(folder));
                     });
                 }
@@ -248,6 +309,7 @@ pub fn App(props: AppProps) -> impl IntoElement {
     let log = Log::new();
     let resolve = Resolve::new();
     let reverts = Reverts::new();
+    let tools = Tools::new();
     app_window()
         .id("main")
         .title("Ultra SVN".to_owned())
@@ -261,6 +323,7 @@ pub fn App(props: AppProps) -> impl IntoElement {
                     && !update.running()
                     && !resolve.running()
                     && !reverts.running()
+                    && !tools.running()
                     && resolve.unfinished() == 0,
             );
             attributes
@@ -269,13 +332,16 @@ pub fn App(props: AppProps) -> impl IntoElement {
             let window = current_window();
             let settings = props.settings.get_untracked();
             let settings = settings.map(|folder| PathBuf::from(folder.as_str()));
-            let state = State::new(commit, update, log, resolve, reverts, window, settings);
+            let state = State::new(
+                commit, update, log, resolve, reverts, tools, window, settings,
+            );
             state.window.with(|window| {
                 window.on_close_press(move |_| {
                     commit.close_pressed();
                     update.close_pressed();
                     resolve.close_pressed(state);
                     reverts.close_pressed();
+                    tools.close_pressed();
                 });
             });
             let page = computed(move || {
@@ -304,6 +370,7 @@ pub fn App(props: AppProps) -> impl IntoElement {
                     Page::Problem(message) => problem(state, message).into_element(),
                     Page::Changes => workspace(state).into_element(),
                 }))
+                .child(tools::layer(state))
                 .child(prompts::layer(state))
         })
 }
@@ -371,11 +438,23 @@ fn header(state: State) -> impl IntoElement {
                         )
                     },
                 ))
+                .child(when(
+                    move || state.folder.with(Option::is_some),
+                    move || tools::more(state),
+                ))
                 .child(quiet_button(|| "Open…", state, move || state.open())),
         )
 }
 
 fn workspace(state: State) -> impl IntoElement {
+    view()
+        .flex_1()
+        .child(tools::banner(state))
+        .child(tools::outcome(state))
+        .child(columns(state))
+}
+
+fn columns(state: State) -> impl IntoElement {
     h_resizable()
         .flex_1()
         .handle_style(|s| s.bg(palette::border()))

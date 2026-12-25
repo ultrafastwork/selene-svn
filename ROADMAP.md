@@ -65,6 +65,8 @@ How it is measured:
 
 - The real app runs in a real window, and gets clicks, keys and wheel turns. A time ends at the last visible change, to the nearest frame (17 ms).
 - Memory is the private working set, the number Task Manager shows. Before, it was 55 MB with 20,000 changes, counted in another way.
+- After cleanup, ignoring and locks were added, all of it was measured once more, on a busier computer. Everything stayed within the budget or at the same limits, but opening 20,000 changed files took 4.4 s, because `svn status` alone took 4.2 s then.
+- Finding the files with `svn:needs-lock` takes 0.05 s with 20,000 files and 0.13 s with 100,000. It runs beside the list and doesn't hold it up.
 - The conflicts were measured by hand, without the benchmark, once or twice each.
 - The files are small texts, everything is on a local disk, and the disk cache is warm.
 - The 20,000 changed files keep their size, which is the slow case: Subversion has to compare their text. `svn status` then takes 2.2 s, and 1.6 s when the files got longer. These numbers vary with the state of the computer: single checks also took 5 s, and 16 s when nothing was cached. An earlier measurement was 8 s.
@@ -124,9 +126,21 @@ The order matters: each milestone is useful by itself, and the riskiest question
 - [x] Revert a file, a block or a line, with Undo
 - [x] Log of a file, folder or working copy, with the diff of each revision
 - [x] Sign-in and certificate prompts, with passwords kept only by Subversion or Windows
-- [ ] Cleanup, ignore, lock and unlock
+- [x] Cleanup, ignore, lock and unlock
 
 **Done when** you can work a full week without opening another SVN client.
+
+**Checked on 25 December 2026: yes for a week of plain work, no if one of these comes up.** All steps are built, but these still need another client:
+
+- Conflicts in properties, and tree conflicts (a moved or deleted item that someone else changed). An ordinary update can bring one, so this is the biggest gap. Milestone 5 has the preview; a plain way out should come sooner
+- The first checkout, and switching or merging branches
+- Moving, renaming or copying an item with its history. Ultra SVN commits a move that another program made
+- Editing properties, such as setting `svn:needs-lock`. Only the ignore rules can be changed
+- Updating externals
+- Blame, and undoing a committed revision
+- Committing a deleted file whose name has characters outside the Windows code page
+
+Nobody has worked a real week with it yet. That is the test that counts.
 
 ### 2. Always fresh
 

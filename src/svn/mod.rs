@@ -3,19 +3,25 @@
 
 mod auth;
 mod cancel;
+mod cleanup;
 mod cli;
 mod commit;
 mod conflict;
 mod decode;
 mod files;
+mod ignore;
+mod in_use;
+mod lock;
 mod log;
 mod names;
 mod old_texts;
 mod plan;
 mod probe;
+mod recycle;
 mod revert;
 mod secret;
 mod stamp;
+mod steps;
 mod store;
 mod update;
 mod xml;
@@ -29,17 +35,22 @@ pub use auth::{
     Ask, Before, CertificateProblem, CertificateQuestion, Question, Reply, SignInQuestion, Why,
 };
 pub use cancel::{Cancel, CancelOnDrop};
+pub use cleanup::{Cleaned, CleanupError, CleanupProblem};
 pub use cli::{MIN_VERSION, SvnCli};
 pub use commit::{CommitError, CommitProblem, CommitProgress, Committed};
 pub use conflict::{
     Choice, Conflict, Merged, Part, Resolution, ResolveError, ResolveProblem, Shape, Side,
     has_markers,
 };
+pub use ignore::{Ignored, Reach, Reason, Rule, RuleChange};
+pub use lock::{Held, Holder, Lock, Locked, Outcome, Refusal, can_lock};
 pub use log::{LogPart, LogSource, Revision, Touched, TouchedItems};
 pub use plan::{Plan, find, is_in};
 pub use probe::Certificate;
+pub use recycle::{Loose, Recycled};
 pub use revert::{RevertError, RevertProblem, Reverted, Seen, Swap, covered};
 pub use secret::Secret;
+pub use stamp::Stamp;
 pub use update::{
     Incoming, IncomingItem, Meets, UpdateError, UpdateProblem, UpdateProgress, Updated,
 };
@@ -50,13 +61,18 @@ pub trait SvnBackend: Send + Sync {
     fn version(&self) -> Version;
     /// Describes the working copy that `path` is in.
     fn info(&self, path: &Path, cancel: &Cancel) -> Result<WorkingCopy, SvnError>;
+    /// Reads the local changes and locks under `root`.
+    fn look(&self, root: &Path, cancel: &Cancel) -> Result<Status, SvnError>;
     /// Lists the local changes under `root`, sorted by path.
-    fn status(&self, root: &Path, cancel: &Cancel) -> Result<Vec<Change>, SvnError>;
+    fn status(&self, root: &Path, cancel: &Cancel) -> Result<Vec<Change>, SvnError> {
+        Ok(self.look(root, cancel)?.changes)
+    }
     /// Loads what `change` did to its file.
     fn diff(&self, root: &Path, change: &Change, cancel: &Cancel) -> Result<Diff, SvnError>;
     /// Commits exactly the `ticked` changes under `root`, and what [`Plan`] says
     /// they require. Unversioned ones are added first (a folder with all that is
-    /// in it), and missing ones deleted.
+    /// in it), and missing ones deleted. The locks on what was committed are released,
+    /// unless `keep_locks` is set.
     ///
     /// It takes no [`Cancel`]: ending `svn` during a commit can leave the working
     /// copy locked, or the commit done with nobody knowing.
@@ -65,6 +81,7 @@ pub trait SvnBackend: Send + Sync {
         root: &Path,
         ticked: &[Change],
         message: &str,
+        keep_locks: bool,
         progress: &dyn Fn(CommitProgress),
     ) -> Result<Committed, CommitError>;
     /// Asks the server what an update would bring. It changes nothing.
@@ -173,6 +190,43 @@ pub trait SvnBackend: Send + Sync {
     fn sign_in(&self, root: &Path, cancel: &Cancel) -> Result<bool, SvnError>;
     /// Brings back what was `reverted`, unless it changed after that.
     fn undo(&self, root: &Path, reverted: &Reverted) -> Result<(), RevertError>;
+    /// Finishes what an interrupted operation left, and unlocks the working copy. It
+    /// refuses while another Subversion program is at work, and when that is not known
+    /// unless the user is `sure`. The files that it changes are copied to a new folder in
+    /// `kept` first.
+    fn cleanup(&self, root: &Path, sure: bool, kept: &Path) -> Result<Cleaned, CleanupError>;
+    /// Lists what isn't versioned, with what is ignored.
+    fn loose(&self, root: &Path, cancel: &Cancel) -> Result<Vec<Loose>, SvnError>;
+    /// Moves `items` to the Recycle Bin, unless they changed since they were listed.
+    /// Nothing is ever deleted for good.
+    fn recycle(&self, root: &Path, items: &[Loose]) -> Result<Recycled, SvnError>;
+    /// Lists what is ignored, and why.
+    fn ignored(&self, root: &Path, cancel: &Cancel) -> Result<Vec<Ignored>, SvnError>;
+    /// Adds an ignore rule, or removes it. The other rules stay exactly as they are.
+    /// `None` is that there was nothing to do.
+    fn change_rule(
+        &self,
+        root: &Path,
+        rule: &Rule,
+        add: bool,
+    ) -> Result<Option<RuleChange>, RevertError>;
+    /// Puts the rules back as they were, unless they changed after that.
+    fn undo_rule(&self, root: &Path, change: &RuleChange) -> Result<(), RevertError>;
+    /// Lists the files with `svn:needs-lock`, sorted.
+    fn needing_lock(&self, root: &Path, cancel: &Cancel) -> Result<Vec<String>, SvnError>;
+    /// Locks files on the server. It says for each how that went.
+    fn lock(&self, root: &Path, paths: &[String], message: &str) -> Result<Outcome, UpdateError>;
+    /// Releases the locks of this working copy.
+    fn unlock(&self, root: &Path, paths: &[String]) -> Result<Outcome, UpdateError>;
+    /// Takes over locks of others, unless they are no longer the ones that were `shown`.
+    fn take_over(
+        &self,
+        root: &Path,
+        shown: &[Locked],
+        message: &str,
+    ) -> Result<Outcome, UpdateError>;
+    /// Breaks locks of others, unless they are no longer the ones that were `shown`.
+    fn break_locks(&self, root: &Path, shown: &[Locked]) -> Result<Outcome, UpdateError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -195,6 +249,17 @@ impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}.{}", self.0, self.1, self.2)
     }
+}
+
+/// What `svn status` says about a working copy, without asking the server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Status {
+    /// Sorted by path.
+    pub changes: Vec<Change>,
+    /// An operation is changing the working copy, or was cut off.
+    pub locked: bool,
+    /// The files that this working copy has locked, sorted by path.
+    pub held: Vec<Held>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

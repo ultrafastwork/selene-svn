@@ -11,9 +11,9 @@ use std::{
 use tempfile::NamedTempFile;
 
 use super::{
-    Cancel, Change, ChangeKind, Plan, SvnBackend, SvnError, auth,
+    Cancel, Change, ChangeKind, Plan, SvnBackend, SvnError, auth, cleanup,
     cli::{Place, Running, SvnCli, failure},
-    names,
+    lock, names,
     plan::{find, is_in},
 };
 
@@ -51,6 +51,8 @@ pub enum CommitProblem {
     WorkingCopyLocked,
     /// Somebody else holds a lock on a file.
     FileLocked,
+    /// Somebody else has the lock that this working copy had.
+    LockTaken,
     Hook,
     Conflict,
     Network,
@@ -80,10 +82,13 @@ impl CommitProblem {
                 "The server's certificate can't be verified, and you haven't trusted it. Commit again to look at it."
             }
             CommitProblem::WorkingCopyLocked => {
-                "The working copy is locked. If no other Subversion program is using it, run a cleanup, then commit again."
+                "The working copy is locked. An earlier operation was interrupted, or another Subversion program is at work. Your message and your ticks stay."
             }
             CommitProblem::FileLocked => {
-                "Someone else has locked a file you are committing. Ask them to release the lock, then commit again."
+                "Someone else has locked a file you are committing, so nothing was committed. Ask them to release the lock, then commit again."
+            }
+            CommitProblem::LockTaken => {
+                "Your lock was taken over: someone else has it now, so nothing was committed. Your changes are still here. Talk to them before you commit this file."
             }
             CommitProblem::Hook => "The repository's rules rejected this commit.",
             CommitProblem::Conflict => "There is a conflict. Resolve it, then commit again.",
@@ -120,7 +125,7 @@ impl CommitProblem {
             CommitProblem::Authentication
         } else if auth::is_forbidden(text) {
             CommitProblem::Forbidden
-        } else if has(&["E155004", "E155037", "E200030", "E200033"]) {
+        } else if cleanup::is_locked(text) {
             CommitProblem::WorkingCopyLocked
         } else if has(&[
             "E170013", "E175002", "E175012", "E210002", "E120", "E670", "E730", "E731",
@@ -211,10 +216,12 @@ pub(super) fn commit(
     root: &Path,
     ticked: &[Change],
     message: &str,
+    keep_locks: bool,
     progress: &dyn Fn(CommitProgress),
 ) -> Result<Committed, CommitError> {
     progress(CommitProgress::Preparing);
-    let changes = svn.status(root, &Cancel::default())?;
+    let status = svn.look(root, &Cancel::default())?;
+    let changes = status.changes;
     check_unchanged(&changes, ticked.iter())?;
     let paths: HashSet<&str> = ticked.iter().map(|c| c.path.as_str()).collect();
     let plan = Plan::new(&changes, |c| paths.contains(c.path.as_str()));
@@ -258,12 +265,21 @@ pub(super) fn commit(
         if items.is_empty() {
             return Ok(Committed::default());
         }
-        send(svn, root, &items, message, progress)
+        send(svn, root, &items, message, keep_locks, progress)
     });
-    result.map_err(|error| CommitError {
-        added: added.iter().map(|c| c.path.clone()).collect(),
-        ..error
-    })
+    result
+        .map_err(|mut error| {
+            if error.problem == CommitProblem::FileLocked
+                && lock::was_taken(&error.detail, &status.held)
+            {
+                error.problem = CommitProblem::LockTaken;
+            }
+            error
+        })
+        .map_err(|error| CommitError {
+            added: added.iter().map(|c| c.path.clone()).collect(),
+            ..error
+        })
 }
 
 /// Refuses to commit what the user has not seen: a file ticked as modified that
@@ -342,14 +358,18 @@ fn send(
     root: &Path,
     items: &[&Change],
     message: &str,
+    keep_locks: bool,
     progress: &dyn Fn(CommitProgress),
 ) -> Result<Committed, CommitError> {
     let total = items.len();
     let list = file(&targets(root, items)?)?;
     let message = file(message.replace("\r\n", "\n").trim_end().as_bytes())?;
     let (list_path, message_path) = (option(list.path())?, option(message.path())?);
+    let [option, keeping] = lock::keeping(keep_locks);
     let args = [
         OsStr::new("commit"),
+        option,
+        keeping,
         OsStr::new("--non-interactive"),
         // Each item is named, so a folder never brings its unticked children.
         OsStr::new("--depth"),
@@ -370,6 +390,7 @@ fn send(
             mut child,
             stdout,
             errors,
+            own: _own,
         } = svn.start(&access, Some(root), args)?;
         let mut output = Output::new(total);
         let mut stdout = BufReader::new(stdout);

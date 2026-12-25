@@ -12,8 +12,11 @@ use std::{
 use super::{
     Cancel, Change, ChangeKind, CommitProblem, Diff, SvnBackend, SvnError,
     auth::Auth,
+    cleanup,
     cli::{Place, SvnCli, local, read_limited, target},
-    commit, names,
+    commit,
+    lock::{Locked, locked},
+    names,
     plan::find,
     stamp::Stamp,
     xml,
@@ -32,6 +35,8 @@ pub struct Incoming {
     pub items: Vec<IncomingItem>,
     /// There are externals, which are left alone.
     pub externals: bool,
+    /// Who has locked what, sorted by path.
+    pub locks: Vec<Locked>,
     stamp: Option<Stamp>,
 }
 
@@ -66,11 +71,14 @@ pub struct UpdateProgress {
 }
 
 /// An update that went through.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Updated {
     pub conflicts: usize,
     /// Items that were left out.
     pub skipped: usize,
+    /// Files that this working copy had locked, and has no longer: someone took over or
+    /// broke the lock.
+    pub lost: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,7 +120,7 @@ impl UpdateProblem {
                 "The server can't be reached. Check your connection, then try again."
             }
             UpdateProblem::WorkingCopyLocked => {
-                "The working copy is locked. If no other Subversion program is using it, run a cleanup with TortoiseSVN or svn, then try again."
+                "The working copy is locked. An earlier operation was interrupted, or another Subversion program is at work."
             }
             UpdateProblem::Changed => {
                 "The working copy changed since this list was read, so nothing was updated. Check the new list, then update again."
@@ -127,7 +135,7 @@ impl UpdateProblem {
                 "Stopped, but this new file was left behind. It will conflict when you update again. Delete it first, unless it is yours."
             }
             UpdateProblem::NotCleaned => {
-                "Stopped, but the working copy is still locked. Close other Subversion programs, run a cleanup with TortoiseSVN or svn, then update again."
+                "Stopped, but the working copy is still locked. Clean up, then update again."
             }
             UpdateProblem::Other => "Subversion reported a problem.",
         }
@@ -209,6 +217,7 @@ pub(super) fn incoming(
         revision: found.revision,
         items,
         externals: found.externals,
+        locks: locked(found.locks),
         stamp,
     })
 }
@@ -466,11 +475,10 @@ pub(super) fn update(
 /// Ending `svn` leaves the working copy locked, with its last steps in a list.
 /// Cleaning up does them and unlocks it.
 fn stopped(svn: &SvnCli, root: &Path, incoming: &Incoming) -> UpdateError {
-    let args = ["cleanup", "--non-interactive", "."];
-    let cleaned = svn
-        .run_in(Some(root), args, &Cancel::default(), read_limited)
-        .and_then(|_| remove_unrecorded(svn, root, incoming));
-    match cleaned {
+    if let Err(error) = cleanup::after(svn, root, None) {
+        return UpdateError::new(UpdateProblem::NotCleaned, error.detail);
+    }
+    match remove_unrecorded(svn, root, incoming) {
         Ok(None) => UpdateError::new(UpdateProblem::Stopped, ""),
         Ok(Some(left)) => UpdateError::new(UpdateProblem::LeftBehind, left),
         Err(error) => UpdateError::new(UpdateProblem::NotCleaned, error.to_string()),
@@ -558,6 +566,9 @@ fn read(out: &mut dyn Read, progress: &dyn Fn(UpdateProgress)) -> Result<Updated
         if let Some(path) = item(&line) {
             done += 1;
             let path = names::decode(path).trim_end().replace('\\', "/");
+            if line[..4].contains(&b'B') {
+                updated.lost.push(path.clone());
+            }
             progress(UpdateProgress { done, path });
             continue;
         }
@@ -634,7 +645,7 @@ mod tests {
     #[test]
     fn output_is_counted() {
         let output = "Updating '.':\r\nRestored 'miss.txt'\r\nU    a.txt\r\n   C gone\r\n\
-            C    src\\b c.txt\r\n UU  dir\r\nSkipped 'x' -- Node remains in conflict\r\n\
+            C    src\\b c.txt\r\n UU  dir\r\nB    lock.txt\r\nSkipped 'x' -- Node remains in conflict\r\n\
             Updated to revision 2.\r\nSummary of conflicts:\r\n  Text conflicts: 1\r\n  \
             Tree conflicts: 2 remaining (and 1 resolved)\r\n  Skipped paths: 1\r\n";
         let seen = RefCell::new(Vec::new());
@@ -646,10 +657,11 @@ mod tests {
             updated,
             Updated {
                 conflicts: 3,
-                skipped: 1
+                skipped: 1,
+                lost: vec!["lock.txt".to_owned()],
             }
         );
-        let expected = ["a.txt", "gone", "src/b c.txt", "dir"];
+        let expected = ["a.txt", "gone", "src/b c.txt", "dir", "lock.txt"];
         let expected: Vec<_> = (1..).zip(expected.map(str::to_owned)).collect();
         assert_eq!(seen.into_inner(), expected);
     }

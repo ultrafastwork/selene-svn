@@ -21,14 +21,18 @@ pub struct Stamp {
     log: Option<(SystemTime, u64)>,
 }
 
+/// The database of the working copy that `path` is in.
+pub fn database(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .map(|folder| folder.join(".svn").join("wc.db"))
+        .find(|database| database.is_file())
+}
+
 impl Stamp {
     /// The state of the database that `path` belongs to. Take it before reading
     /// anything: a change in between then shows as one.
     pub fn of(path: &Path) -> Option<Stamp> {
-        let database = path
-            .ancestors()
-            .map(|folder| folder.join(".svn").join("wc.db"))
-            .find(|database| database.is_file())?;
+        let database = database(path)?;
         let mut open = File::open(&database).ok()?;
         let about = open.metadata().ok()?;
         let mut changes = [0; 4];

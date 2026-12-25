@@ -9,7 +9,7 @@ use std::{
 };
 
 use super::{
-    Cancel, Change, ChangeKind, SvnCli, SvnError,
+    Cancel, Change, ChangeKind, SvnBackend, SvnCli, SvnError, cleanup,
     cli::{MAX_FILE, read_limited, target},
     files::{self, New, Sum, free, put, sum},
     xml,
@@ -72,6 +72,8 @@ pub enum ResolveProblem {
     NotKept,
     NotWritten,
     NotRecorded,
+    /// An interrupted operation left the working copy locked.
+    WorkingCopyLocked,
     Other,
 }
 
@@ -93,6 +95,9 @@ impl ResolveProblem {
             }
             ResolveProblem::NotRecorded => {
                 "The result is in the file, but Subversion didn't mark it as resolved. Close other Subversion programs, then press Refresh and try again."
+            }
+            ResolveProblem::WorkingCopyLocked => {
+                "The working copy is locked, so nothing was written. An earlier operation was interrupted, or another Subversion program is at work. Your choices are still here."
             }
             ResolveProblem::Other => "The conflict couldn't be resolved.",
         }
@@ -544,8 +549,13 @@ pub(super) fn resolve(
     resolution: &Resolution,
     kept: &Path,
 ) -> Result<PathBuf, ResolveError> {
-    use ResolveProblem::{Changed, InUse, NotKept, NotRecorded, NotWritten, Other};
+    use ResolveProblem::{
+        Changed, InUse, NotKept, NotRecorded, NotWritten, Other, WorkingCopyLocked,
+    };
     let never = Cancel::default();
+    if svn.look(root, &never)?.locked {
+        return Err(ResolveError::new(WorkingCopyLocked, ""));
+    }
     let file = root.join(path);
     let now = recorded(svn, root, path, &never)?;
     let beside: Vec<PathBuf> = [&now.base, &now.mine, &now.theirs]
@@ -590,8 +600,7 @@ pub(super) fn resolve(
     ];
     if let Err(error) = svn.run_in(Some(root), args, &never, read_limited) {
         // It may have left the working copy locked, with its last steps in a list.
-        let args = ["cleanup", "--non-interactive", "."];
-        let cleaned = svn.run_in(Some(root), args, &never, read_limited);
+        let cleaned = cleanup::after(svn, root, Some(&error.to_string()));
         let after = recorded(svn, root, path, &never);
         if cleaned.is_err() || after.map_or(true, |after| after.text) {
             return Err(ResolveError::new(NotRecorded, error));

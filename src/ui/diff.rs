@@ -7,7 +7,7 @@ use nsh_core::{EllipsizeMode, PointerEvents, element::ComponentRef, prelude::*};
 
 use super::{
     State, Tab, caption, centered, in_background, incoming, log, main_button, palette, prompts,
-    resolve, revert, segment, segments,
+    resolve, revert, segment, segments, tools,
 };
 use crate::{
     lines,
@@ -19,6 +19,8 @@ use crate::{
 
 /// A header at least this wide has room for longer words.
 const WIDE: f32 = 640.0;
+/// Narrower than this, only the most needed buttons show beside the path.
+const TIGHT: f32 = 480.0;
 
 /// What the diff is of.
 #[derive(Clone)]
@@ -485,6 +487,8 @@ fn header(
         loaded.subject.place(state)
     });
     let width = signal(px(0.0));
+    // The path needs the room. The counts go, and the log is in the menu.
+    let tight = computed(move || width.get() < px(TIGHT));
     let added = move || format!("+{}", stats.get().unwrap_or_default().added);
     let deleted = move || format!("−{}", stats.get().unwrap_or_default().deleted);
     view()
@@ -515,7 +519,7 @@ fn header(
                 ),
         )
         .child(when(
-            move || stats.with(|s| s.is_some()),
+            move || stats.with(|s| s.is_some()) && !tight.get(),
             move || {
                 view()
                     .flex_row()
@@ -543,7 +547,26 @@ fn header(
             });
             let whole = whole.get();
             let whole = whole.map(|(change, seen)| revert::whole(state, change, seen));
-            view().flex_row().gap_3().children(log).children(whole)
+            let more = match loaded.get().map(|l| l.subject) {
+                Some(Subject::Local(change))
+                    if loaded.error().is_none()
+                        && change.path != "."
+                        && state.tab.get() == Tab::Changes =>
+                {
+                    // Its lock may come or go.
+                    state.locks.with(|_| ());
+                    let place = place.get().filter(|_| tight.get());
+                    Some(tools::more_of(state, change, place.map(|(place, _)| place)))
+                }
+                _ => None,
+            };
+            let log = log.filter(|_| more.is_none() || !tight.get());
+            view()
+                .flex_row()
+                .gap_3()
+                .children(log)
+                .children(whole)
+                .children(more)
         }))
         .child(when(
             move || stats.with(|s| s.is_some()),

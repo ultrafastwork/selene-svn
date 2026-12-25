@@ -7,14 +7,14 @@ use std::{
     time::Duration,
 };
 
-use nsh_base::{button, input};
+use nsh_base::{button, checkbox, input};
 use nsh_core::{
     element::{Owner, Stored, color},
     keymap::{OverFocused, When},
     prelude::*,
 };
 
-use super::{State, palette, prompts};
+use super::{Snapshot, State, palette, prompts, tools};
 use crate::svn::{Change, CommitError, CommitProblem, CommitProgress, Committed, Plan, SvnError};
 
 /// How often the progress on screen follows the commit.
@@ -37,6 +37,8 @@ struct Summary {
     ticked: usize,
     add: usize,
     delete: usize,
+    /// Ticked files that this working copy has locked.
+    locked: usize,
     /// Paths that go along because Subversion requires it.
     required: Rc<[String]>,
 }
@@ -47,6 +49,8 @@ pub struct Commit {
     /// The ticked paths. One that is no longer a change does not count.
     ticked: Signal<HashSet<String>>,
     message: Signal<String>,
+    /// The locks on what is committed stay.
+    keep_locks: Signal<bool>,
     stage: Signal<Stage>,
     /// The user asked to close the window during a commit.
     closing: Signal<bool>,
@@ -59,6 +63,7 @@ impl Commit {
         Commit {
             ticked: signal(HashSet::new()),
             message: signal(String::new()),
+            keep_locks: signal(false),
             stage: signal(Stage::Idle),
             closing: signal(false),
             owner: stored(Owner::current()),
@@ -103,6 +108,7 @@ impl Commit {
     /// to write, and nothing is ticked to go with it.
     pub fn folder_changed(self) {
         self.ticked.set(HashSet::new());
+        self.keep_locks.set(false);
         self.stage.set(Stage::Idle);
     }
 
@@ -139,6 +145,7 @@ impl State {
             .cloned()
             .collect();
         let message = commit.message.get();
+        let keep_locks = commit.keep_locks.get();
         let root = snapshot.working_copy.path.clone();
         commit.stage.set(Stage::Running(CommitProgress::Preparing));
 
@@ -156,7 +163,7 @@ impl State {
             spawn(async move {
                 // Not `in_background`: that ends `svn` when its future is dropped.
                 let result = blocking(move || {
-                    client.commit(&root, &ticked, &message, &|progress| {
+                    client.commit(&root, &ticked, &message, keep_locks, &|progress| {
                         *latest.lock().unwrap_or_else(PoisonError::into_inner) = progress;
                     })
                 })
@@ -247,7 +254,7 @@ pub fn tick_box(
 pub fn panel(state: State, hidden: impl Fn() -> usize + Copy + 'static) -> impl IntoElement {
     let commit = state.commit;
     let summary = computed(move || {
-        let Some(changes) = state.snapshot.get().map(|s| s.changes) else {
+        let Some(Snapshot { changes, held, .. }) = state.snapshot.get() else {
             return Summary::default();
         };
         let plan = Plan::new(&changes, |c| commit.is_ticked(c));
@@ -255,6 +262,13 @@ pub fn panel(state: State, hidden: impl Fn() -> usize + Copy + 'static) -> impl 
             ticked: changes.iter().filter(|c| commit.is_ticked(c)).count(),
             add: plan.add.len(),
             delete: plan.delete.len(),
+            locked: match held.is_empty() {
+                true => 0,
+                false => {
+                    let ticked = changes.iter().filter(|c| commit.is_ticked(c));
+                    ticked.filter(|c| held.contains_key(&c.path)).count()
+                }
+            },
             required: plan
                 .required
                 .iter()
@@ -305,6 +319,10 @@ pub fn panel(state: State, hidden: impl Fn() -> usize + Copy + 'static) -> impl 
                 .bg(palette::background()),
         )
         .child(notes(summary, hidden))
+        .child(when(
+            move || summary.with(|s| s.locked > 0),
+            move || keep_box(commit, summary),
+        ))
         .child(dynamic(move || match commit.stage.get() {
             Stage::Idle => view().into_element(),
             Stage::Running(_) => view()
@@ -361,6 +379,33 @@ pub fn panel(state: State, hidden: impl Fn() -> usize + Copy + 'static) -> impl 
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette::on_accent()),
                 ),
+        )
+}
+
+/// Whether the locks on what is committed stay.
+fn keep_box(commit: Commit, summary: Memo<Summary>) -> impl IntoElement {
+    let label = move || match summary.with(|s| s.locked) {
+        0 | 1 => "Keep my lock on 1 file".to_owned(),
+        n => format!("Keep my locks on {n} files"),
+    };
+    checkbox()
+        .checked(commit.keep_locks)
+        .disabled(move || commit.running())
+        .on_change(move |on: &bool| commit.keep_locks.set(*on))
+        .accessibility_label(move || Some(SharedString::from(label())))
+        .test_id("keep-locks")
+        .mt_2()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(palette::panel())
+        .focus_visible(|s| s.border_color(palette::accent()))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(tick_box(move || commit.keep_locks.get(), || false))
+                .child(text(label).text_xs()),
         )
 }
 
@@ -461,6 +506,9 @@ fn failure(
     let CommitError {
         problem, detail, ..
     } = error;
+    // Subversion's own words only ask for the cleanup that the button does.
+    let locked = problem == CommitProblem::WorkingCopyLocked;
+    let detail = (!locked && !detail.is_empty()).then(|| words(detail));
     view()
         .mt_2()
         .gap_1()
@@ -471,7 +519,17 @@ fn failure(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette::deleted()),
         )
-        .children((!detail.is_empty()).then(|| words(detail)))
+        .children(detail)
+        .children(
+            locked.then(|| tools::clean_up_button(state, "Clean up and commit", again.clone())),
+        )
+        .children(
+            matches!(
+                problem,
+                CommitProblem::LockTaken | CommitProblem::FileLocked
+            )
+            .then(|| tools::locks_button(state)),
+        )
         .children(
             (problem == CommitProblem::Forbidden).then(|| prompts::sign_in_button(state, again)),
         )

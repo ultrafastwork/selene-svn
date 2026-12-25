@@ -51,7 +51,7 @@ mod budget {
     const FIRST_BOX: (i32, i32) = (24, 196);
     const FIRST_ROW: (i32, i32) = (200, 196);
     const SECOND_ROW: (i32, i32) = (200, 240);
-    const REFRESH: (i32, i32) = (934, 25);
+    const REFRESH: (i32, i32) = (851, 25);
     const LIST: (i32, i32) = (160, 400);
     const DIFF: (i32, i32) = (760, 400);
 

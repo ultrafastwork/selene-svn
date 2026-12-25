@@ -26,7 +26,7 @@ use nsh_core::{
 use super::{
     State, Tab, action, caption, centered,
     commit::{note, words},
-    in_background, palette, revert, segment, segments,
+    in_background, palette, revert, segment, segments, tools,
 };
 use crate::{
     merge::{self, Left, Merge},
@@ -937,6 +937,7 @@ fn footer(state: State, draft: &Draft, reload: impl Fn() + Clone + 'static) -> i
             }
         }
     };
+    let press = finish.clone();
     view()
         .px_4()
         .py_3()
@@ -950,7 +951,12 @@ fn footer(state: State, draft: &Draft, reload: impl Fn() + Clone + 'static) -> i
             let Some(error) = shown else {
                 return view().into_element();
             };
-            let detail = (!error.detail.is_empty()).then(|| words(error.detail));
+            // Subversion's own words only ask for the cleanup that the button does.
+            let locked = error.problem == ResolveProblem::WorkingCopyLocked;
+            let detail = (!locked && !error.detail.is_empty()).then(|| words(error.detail));
+            let clean_up = locked.then(|| {
+                tools::clean_up_button(state, "Clean up and try again", finish.clone())
+            });
             view()
                 .gap_1()
                 .child(
@@ -962,6 +968,7 @@ fn footer(state: State, draft: &Draft, reload: impl Fn() + Clone + 'static) -> i
                     .font_weight(FontWeight::SEMIBOLD),
                 )
                 .children(detail)
+                .children(clean_up.map(|button| view().items_start().child(button)))
                 .into_element()
         }))
         .child(when(
@@ -996,7 +1003,7 @@ fn footer(state: State, draft: &Draft, reload: impl Fn() + Clone + 'static) -> i
                         .flex_1(),
                 )
                 .child(
-                    action("Mark as resolved", true, finish)
+                    action("Mark as resolved", true, press)
                         .disabled(move || !ready.get())
                         .test_id("resolve"),
                 ),

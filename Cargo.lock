@@ -3524,6 +3524,8 @@ dependencies = [
  "quick-xml",
  "tempfile",
  "unicode-segmentation",
+ "windows",
+ "windows-core",
  "windows-sys 0.101.0",
 ]
 

@@ -163,6 +163,24 @@ fn row(
     let label = move |of: fn(&Change) -> String| {
         move || change.with(|c| c.as_ref().map(|c| SharedString::from(of(c))))
     };
+    let mark = computed(move || {
+        change.with(|c| {
+            state
+                .locks
+                .with(|locks| locks.get(&c.as_ref()?.path).cloned())
+        })
+    });
+    let spoken = move || {
+        change.with(|c| {
+            c.as_ref().map(|c| {
+                let what = format!("{}, {}", c.path, c.kind.label());
+                SharedString::from(match mark.get() {
+                    Some(mark) => format!("{what}, {}", mark.words().0),
+                    None => what,
+                })
+            })
+        })
+    };
     view()
         .h(px(ROW))
         .flex_row()
@@ -198,7 +216,7 @@ fn row(
             button()
                 .on_press(move || state.picked.set(change.get().map(|c| c.path)))
                 .selected(is_current)
-                .accessibility_label(label(|c| format!("{}, {}", c.path, c.kind.label())))
+                .accessibility_label(spoken)
                 .h(px(ROW))
                 .flex_1()
                 .flex_row()
@@ -233,6 +251,21 @@ fn row(
                                     .text_overflow(EllipsizeMode::Middle)
                             },
                         )),
-                ),
+                )
+                .child(when(
+                    move || mark.with(Option::is_some),
+                    move || {
+                        text(move || {
+                            mark.with(|m| m.as_ref().map_or(String::new(), |m| m.words().0))
+                        })
+                        .test_id("lock-mark")
+                        .max_w(px(120.0))
+                        .text_xs()
+                        .number_of_lines(1)
+                        .text_color(move || {
+                            mark.with(|m| m.as_ref().map_or(palette::muted(), |m| m.color()))
+                        })
+                    },
+                )),
         )
 }

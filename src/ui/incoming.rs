@@ -16,9 +16,9 @@ use nsh_core::{
 };
 
 use super::{
-    Client, State, Tab, action, caption,
+    Client, Mark, State, Tab, action, caption,
     commit::{note, words},
-    in_background, palette, prompts,
+    in_background, locks, palette, prompts, tools,
 };
 use crate::svn::{
     Cancel, ChangeKind, Incoming, IncomingItem, Meets, SvnError, UpdateError, UpdateProblem,
@@ -81,6 +81,24 @@ pub struct Update {
 pub struct Loaded {
     answer: Resource<Answer, UpdateError>,
     merges: Resource<Merges, SvnError>,
+}
+
+impl Loaded {
+    pub fn is_loading(self) -> bool {
+        self.answer.loading()
+    }
+
+    /// Why the server gave no answer.
+    pub fn problem(self) -> Option<UpdateError> {
+        self.answer.error()
+    }
+
+    /// The server's answer, if it is for the folder that is open.
+    pub fn answer_for(self, folder: Signal<Option<PathBuf>>) -> Option<Arc<Incoming>> {
+        let answer = self.answer.get()?;
+        let same = folder.with(|f| f.as_ref() == Some(&answer.root));
+        (same && self.answer.with_error(|e| e.is_none())).then_some(answer.incoming)
+    }
 }
 
 impl Update {
@@ -158,9 +176,7 @@ impl Update {
 impl State {
     /// The server's answer for the folder that is open.
     pub fn incoming(self) -> Option<Arc<Incoming>> {
-        let answer = self.loaded.answer.get()?;
-        let same = self.folder.with(|f| f.as_ref() == Some(&answer.root));
-        (same && self.loaded.answer.with_error(|e| e.is_none())).then_some(answer.incoming)
+        self.loaded.answer_for(self.folder)
     }
 
     /// The incoming item whose diff shows, and the revision it is from.
@@ -184,12 +200,17 @@ impl State {
             if !untracked(|| self.update.running()) {
                 self.update.stage.set(Stage::Idle);
             }
-            if self.update.asked.get_untracked() {
-                self.ask_again();
-            } else {
-                self.update.asked.set(true);
-            }
+            self.ask_server();
         });
+    }
+
+    /// Asks the server what is new and who has locked what.
+    pub fn ask_server(self) {
+        if self.update.asked.get_untracked() {
+            self.ask_again();
+        } else {
+            self.update.asked.set(true);
+        }
     }
 
     /// Asks the server again, if it was asked before.
@@ -241,7 +262,7 @@ impl State {
                 ticker.cancel();
                 let closing = update.closing.get_untracked();
                 // Then there is nothing the user has to read first.
-                let fine = matches!(&result, Ok(updated) if updated.conflicts == 0)
+                let fine = matches!(&result, Ok(updated) if updated.conflicts == 0 && updated.lost.is_empty())
                     || matches!(&result, Err(e) if e.problem == UpdateProblem::Stopped);
                 // The user just said no, and is not asked again right away.
                 let refused = matches!(&result, Err(e) if matches!(
@@ -614,6 +635,16 @@ fn footer(state: State, summary: Memo<Option<Summary>>) -> impl IntoElement {
                 )
             },
         ))
+        .child(dynamic(move || {
+            taken(state).map_or_else(
+                || view().into_element(),
+                |words| {
+                    note(move || words.clone(), palette::deleted())
+                        .test_id("taken-locks")
+                        .into_element()
+                },
+            )
+        }))
         .child(when(
             move || summary.with(|s| s.as_ref().is_some_and(|s| s.externals)),
             || note(|| "Externals are left alone.".to_owned(), palette::muted()),
@@ -645,6 +676,28 @@ fn footer(state: State, summary: Memo<Option<Summary>>) -> impl IntoElement {
                     .into_element()
             }
         }))
+}
+
+/// What the server says happened to locks of this working copy.
+fn taken(state: State) -> Option<String> {
+    let mut lines: Vec<String> = state.locks.with(|marks| {
+        let lines = marks.iter().filter_map(|(path, mark)| match mark {
+            Mark::Taken(locked) => Some(format!(
+                "{} took over your lock on {path}.",
+                locked.lock.owner
+            )),
+            Mark::Broken => Some(format!("Your lock on {path} was broken.")),
+            _ => None,
+        });
+        lines.collect()
+    });
+    lines.sort();
+    let more = lines.len().saturating_sub(3);
+    lines.truncate(3);
+    if more > 0 {
+        lines.push(format!("And {more} more, in Locks."));
+    }
+    (!lines.is_empty()).then(|| lines.join(" "))
 }
 
 fn progress(update: Update) -> impl IntoElement {
@@ -682,7 +735,21 @@ fn progress(update: Update) -> impl IntoElement {
         ))
 }
 
+/// What happened to locks of this working copy, in words.
+fn lost(paths: &[String]) -> Option<String> {
+    let (what, it) = match paths.len() {
+        0 => return None,
+        1 => ("Your lock on", "it"),
+        _ => ("Your locks on", "them"),
+    };
+    Some(format!(
+        "{what} {} ended: someone took {it} over or broke {it}. Your changes are still here. Lock again before you go on with your work, or talk to whoever has {it} now.",
+        locks::named(paths)
+    ))
+}
+
 fn done(state: State, updated: Updated, revision: u64) -> impl IntoElement {
+    let lost = lost(&updated.lost);
     let conflicts = match updated.conflicts {
         0 => None,
         1 => Some("There is 1 conflict, marked in Changes.".to_owned()),
@@ -707,6 +774,12 @@ fn done(state: State, updated: Updated, revision: u64) -> impl IntoElement {
         )
         .children(conflicts.map(|words| note(move || words.clone(), palette::deleted())))
         .children(skipped.map(|words| note(move || words.clone(), palette::muted())))
+        .children(lost.map(|words| {
+            view()
+                .gap_2()
+                .child(note(move || words.clone(), palette::deleted()).test_id("lost-locks"))
+                .child(action("Locks…", false, move || state.open_locks()))
+        }))
         .children(any.then(|| action("Show conflicts", false, move || state.show_conflicts())))
 }
 
@@ -720,6 +793,9 @@ fn failed(
     } else {
         palette::deleted()
     };
+    // Subversion's own words only ask for the cleanup that the button does.
+    let locked = error.problem == UpdateProblem::WorkingCopyLocked;
+    let detail = (!locked && !error.detail.is_empty()).then(|| words(error.detail));
     view()
         .gap_1()
         .child(
@@ -729,7 +805,23 @@ fn failed(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color),
         )
-        .children((!error.detail.is_empty()).then(|| words(error.detail)))
+        .children(detail)
+        .children(
+            matches!(
+                error.problem,
+                UpdateProblem::WorkingCopyLocked | UpdateProblem::NotCleaned
+            )
+            .then(|| {
+                // Only to what was shown: the server may have more by now.
+                let revision = untracked(|| state.incoming()).map(|i| i.revision);
+                tools::clean_up_button(state, "Clean up and update", move || {
+                    let now = untracked(|| state.incoming()).map(|i| i.revision);
+                    if now == revision {
+                        state.start_update();
+                    }
+                })
+            }),
+        )
         .children(prompts::other_sign_in(state, error.problem, again))
 }
 

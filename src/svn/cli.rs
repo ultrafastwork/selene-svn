@@ -7,19 +7,22 @@ use std::{
     io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     thread::{self, JoinHandle},
 };
 
 use super::{
-    Ask, Cancel, Change, ChangeKind, CommitError, CommitProgress, Committed, Conflict, Diff,
-    Incoming, IncomingItem, LogPart, LogSource, Resolution, ResolveError, RevertError, Reverted,
-    Revision, Seen, SvnBackend, SvnError, Swap, Touched, TouchedItems, UpdateError, UpdateProgress,
+    Ask, Cancel, Change, ChangeKind, Cleaned, CleanupError, CommitError, CommitProgress, Committed,
+    Conflict, Diff, Ignored, Incoming, IncomingItem, Locked, LogPart, LogSource, Loose, Outcome,
+    Recycled, Resolution, ResolveError, RevertError, Reverted, Revision, Rule, RuleChange, Seen,
+    Status, SvnBackend, SvnError, Swap, Touched, TouchedItems, UpdateError, UpdateProgress,
     Updated, Version, WorkingCopy,
     auth::{Access, Auth},
-    commit, conflict, decode, log, names,
+    cleanup, commit, conflict, decode, ignore,
+    lock::{self, Heard},
+    log, names,
     old_texts::OldTexts,
-    revert,
+    recycle, revert,
     stamp::Stamp,
     update, xml,
 };
@@ -49,6 +52,23 @@ pub(super) struct Running {
     pub child: Child,
     pub stdout: ChildStdout,
     pub errors: JoinHandle<String>,
+    /// To be dropped after the process ended.
+    pub own: Own,
+}
+
+/// The processes of this app that run now.
+type Processes = Arc<Mutex<Vec<u32>>>;
+
+/// Counts a process as this app's own as long as it is there.
+pub(super) struct Own(u32, Processes);
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        let mut all = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = all.iter().position(|id| *id == self.0) {
+            all.swap_remove(at);
+        }
+    }
 }
 
 pub struct SvnCli {
@@ -56,9 +76,10 @@ pub struct SvnCli {
     version: Version,
     old_texts: OldTexts,
     pub(super) auth: Auth,
-    /// A working copy before and after an update that the server refused: nothing else
-    /// changed in it.
+    /// A working copy before and after an update that the server refused, or a cleanup:
+    /// nothing else changed in it.
     pub(super) refused: Mutex<Option<(Stamp, Stamp)>>,
+    processes: Processes,
 }
 
 impl SvnCli {
@@ -95,6 +116,7 @@ impl SvnCli {
             old_texts: OldTexts::default(),
             auth: Auth::default(),
             refused: Mutex::default(),
+            processes: Processes::default(),
         };
         let text = client.run(["--version", "--quiet"], &Cancel::default(), |out| {
             let mut text = String::new();
@@ -124,6 +146,17 @@ impl SvnCli {
         folder: Option<&Path>,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     ) -> Result<Running, SvnError> {
+        self.start_heard(access, folder, args, None)
+    }
+
+    /// [`SvnCli::start`], and `heard` follows what it writes to its errors.
+    pub(super) fn start_heard(
+        &self,
+        access: &Access,
+        folder: Option<&Path>,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        heard: Option<Arc<Heard>>,
+    ) -> Result<Running, SvnError> {
         let mut command = Command::new(&self.program);
         command
             .args(args)
@@ -142,6 +175,11 @@ impl SvnCli {
         }
         hide_console(&mut command);
         let mut child = command.spawn().map_err(|e| SvnError::Io(e.to_string()))?;
+        let own = Own(child.id(), self.processes.clone());
+        self.processes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(child.id());
         let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
             return Err(SvnError::Io("no output pipes".to_owned()));
         };
@@ -153,6 +191,15 @@ impl SvnCli {
         // Read beside stdout, so neither pipe fills up and blocks the process.
         let errors = thread::spawn(move || {
             let mut text = Vec::new();
+            if let Some(heard) = heard {
+                let mut buffer = [0; 4096];
+                while text.len() < 64 * 1024
+                    && let Ok(read @ 1..) = stderr.read(&mut buffer)
+                {
+                    text.extend_from_slice(&buffer[..read]);
+                    heard.errors(&text);
+                }
+            }
             let _ = stderr.by_ref().take(64 * 1024).read_to_end(&mut text);
             // The rest is read too: a full pipe would stop the process.
             let _ = io::copy(&mut stderr, &mut io::sink());
@@ -162,7 +209,17 @@ impl SvnCli {
             child,
             stdout,
             errors,
+            own,
         })
+    }
+
+    /// Whether the process `id` was started by this app and still runs.
+    pub(super) fn is_own(&self, id: u32) -> bool {
+        let all = self
+            .processes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        all.contains(&id)
     }
 
     /// Runs `svn` with `args` and gives its output to `read` as it arrives.
@@ -280,6 +337,7 @@ impl SvnCli {
             child,
             mut stdout,
             errors,
+            own: _own,
         } = self.start(access, folder, args)?;
         let id = cancel.attach(child);
 
@@ -433,14 +491,14 @@ impl SvnBackend for SvnCli {
         })
     }
 
-    fn status(&self, root: &Path, cancel: &Cancel) -> Result<Vec<Change>, SvnError> {
+    fn look(&self, root: &Path, cancel: &Cancel) -> Result<Status, SvnError> {
         // In the folder, so the paths come back from there, however it is spelled.
         let args = ["status", "--xml", "--non-interactive", "."];
-        let mut changes = self.run_in(Some(root), args, cancel, |out| {
+        let mut status = self.run_in(Some(root), args, cancel, |out| {
             xml::status(BufReader::with_capacity(64 * 1024, out), root)
         })?;
-        conflict::mark_beside(&mut changes);
-        Ok(changes)
+        conflict::mark_beside(&mut status.changes);
+        Ok(status)
     }
 
     fn diff(&self, root: &Path, change: &Change, cancel: &Cancel) -> Result<Diff, SvnError> {
@@ -473,9 +531,10 @@ impl SvnBackend for SvnCli {
         root: &Path,
         ticked: &[Change],
         message: &str,
+        keep_locks: bool,
         progress: &dyn Fn(CommitProgress),
     ) -> Result<Committed, CommitError> {
-        commit::commit(self, root, ticked, message, progress)
+        commit::commit(self, root, ticked, message, keep_locks, progress)
     }
 
     fn incoming(&self, root: &Path, cancel: &Cancel) -> Result<Incoming, UpdateError> {
@@ -595,6 +654,60 @@ impl SvnBackend for SvnCli {
 
     fn undo(&self, root: &Path, reverted: &Reverted) -> Result<(), RevertError> {
         revert::undo(self, root, reverted)
+    }
+
+    fn cleanup(&self, root: &Path, sure: bool, kept: &Path) -> Result<Cleaned, CleanupError> {
+        cleanup::cleanup(self, root, sure, kept)
+    }
+
+    fn loose(&self, root: &Path, cancel: &Cancel) -> Result<Vec<Loose>, SvnError> {
+        recycle::loose(self, root, cancel)
+    }
+
+    fn recycle(&self, root: &Path, items: &[Loose]) -> Result<Recycled, SvnError> {
+        recycle::recycle(self, root, items)
+    }
+
+    fn ignored(&self, root: &Path, cancel: &Cancel) -> Result<Vec<Ignored>, SvnError> {
+        ignore::ignored(self, root, cancel)
+    }
+
+    fn change_rule(
+        &self,
+        root: &Path,
+        rule: &Rule,
+        add: bool,
+    ) -> Result<Option<RuleChange>, RevertError> {
+        ignore::change(self, root, rule, add)
+    }
+
+    fn undo_rule(&self, root: &Path, change: &RuleChange) -> Result<(), RevertError> {
+        ignore::undo(self, root, change)
+    }
+
+    fn needing_lock(&self, root: &Path, cancel: &Cancel) -> Result<Vec<String>, SvnError> {
+        lock::needing(self, root, cancel)
+    }
+
+    fn lock(&self, root: &Path, paths: &[String], message: &str) -> Result<Outcome, UpdateError> {
+        lock::lock(self, root, paths, message)
+    }
+
+    fn unlock(&self, root: &Path, paths: &[String]) -> Result<Outcome, UpdateError> {
+        lock::unlock(self, root, paths)
+    }
+
+    fn take_over(
+        &self,
+        root: &Path,
+        shown: &[Locked],
+        message: &str,
+    ) -> Result<Outcome, UpdateError> {
+        lock::force(self, root, shown, Some(message))
+    }
+
+    fn break_locks(&self, root: &Path, shown: &[Locked]) -> Result<Outcome, UpdateError> {
+        lock::force(self, root, shown, None)
     }
 }
 

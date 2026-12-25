@@ -183,7 +183,7 @@ impl Prompts {
 
 impl State {
     /// Asks for another sign-in, and does `then` if there is one.
-    fn sign_in_as(self, then: impl Fn() + 'static) {
+    pub fn sign_in_as(self, then: impl Fn() + 'static) {
         let found = untracked(|| (self.client.get(), self.folder.get()));
         let (Some(client), Some(root)): (Option<Client>, Option<PathBuf>) = found else {
             return;
@@ -236,17 +236,43 @@ pub fn layer(state: State) -> impl IntoElement {
 
 /// A window in the window: what it says, which scrolls when there is little room, and
 /// its buttons, which always show.
-fn frame(
-    prompts: Prompts,
-    title: &'static str,
+pub fn frame(
+    on_cancel: impl Fn() + 'static,
+    title: impl Into<SharedString>,
     width: f32,
     body: View,
     buttons: View,
 ) -> AnyElement {
+    window(on_cancel, title.into(), width, body, buttons, None)
+}
+
+/// [`frame`] in which `first` gets the focus, wherever it is. It is the button that does
+/// no harm.
+pub fn asking(
+    first: ElementRef,
+    on_cancel: impl Fn() + 'static,
+    title: impl Into<SharedString>,
+    width: f32,
+    body: View,
+    buttons: View,
+) -> AnyElement {
+    window(on_cancel, title.into(), width, body, buttons, Some(first))
+}
+
+fn window(
+    on_cancel: impl Fn() + 'static,
+    title: SharedString,
+    width: f32,
+    body: View,
+    buttons: View,
+    first: Option<ElementRef>,
+) -> AnyElement {
+    let is_new = stored(true);
     dialog()
-        .label(title)
+        .label(title.clone())
         .animation(ModalAnimation::Fade)
-        .on_cancel(move || prompts.answer(Reply::Cancel))
+        .auto_focus(first.is_none())
+        .on_cancel(on_cancel)
         .child(
             view()
                 .flex_1()
@@ -257,6 +283,13 @@ fn frame(
                 .child(
                     view()
                         .test_id("prompt")
+                        .on_layout(move |_: &Bounds<Points>| {
+                            if let Some(first) = first
+                                && is_new.replace(false)
+                            {
+                                first.focus();
+                            }
+                        })
                         .w(px(width))
                         .max_h_full()
                         .rounded(px(12.0))
@@ -429,7 +462,8 @@ fn sign_in(prompts: Prompts, question: &SignInQuestion) -> AnyElement {
                 .disabled(move || !ready.get())
                 .test_id("sign-in"),
         );
-    frame(prompts, "Sign in", 420.0, body, buttons)
+    let cancel = move || prompts.answer(Reply::Cancel);
+    frame(cancel, "Sign in", 420.0, body, buttons)
 }
 
 fn text_box() -> Input {
@@ -599,7 +633,8 @@ fn certificate(prompts: Prompts, question: &CertificateQuestion) -> AnyElement {
     } else {
         "Do you trust this server?"
     };
-    frame(prompts, title, 560.0, body, buttons)
+    let cancel = move || prompts.answer(Reply::Cancel);
+    frame(cancel, title, 560.0, body, buttons)
 }
 
 fn row(name: &'static str, value: String, is_code: bool) -> impl IntoElement {

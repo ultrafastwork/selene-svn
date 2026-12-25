@@ -12,27 +12,37 @@ use nsh_core::{
 use super::{
     State, Tab,
     commit::{note, words},
-    palette,
+    ignore, palette,
     resolve::kept_folder,
+    tools,
 };
 use crate::svn::{
-    Change, ChangeKind, RevertError, RevertProblem, Reverted, Seen, SvnError, Swap, covered, find,
+    Change, ChangeKind, RevertError, RevertProblem, Reverted, Rule, RuleChange, Seen, SvnError,
+    Swap, covered, find,
 };
 
-/// One revert that can be undone.
+/// What undoing needs.
+#[derive(Clone)]
+enum Before {
+    Reverted(Arc<Reverted>),
+    Rule(Arc<RuleChange>),
+}
+
+/// One change that can be undone.
 struct Entry {
-    /// What it was, such as `2 lines in src/moon.rs`.
-    what: String,
+    /// What was done, such as `Reverted 2 lines in src/moon.rs`.
+    title: String,
+    /// What to say when it is undone.
+    undone: String,
     path: String,
-    reverted: Arc<Reverted>,
+    before: Before,
     /// The paths that were ticked, and are no longer.
     ticked: Vec<String>,
 }
 
 impl PartialEq for Entry {
-    /// Each has a folder of its own.
     fn eq(&self, other: &Entry) -> bool {
-        self.reverted.kept == other.reverted.kept
+        std::ptr::eq(self, other)
     }
 }
 
@@ -40,7 +50,11 @@ impl PartialEq for Entry {
 enum Job {
     Revert,
     Undo,
+    Rule,
 }
+
+/// Tries what failed again.
+type Again = tools::Once<dyn Fn()>;
 
 /// What the strip says.
 #[derive(Clone, PartialEq)]
@@ -53,6 +67,8 @@ enum Strip {
         error: RevertError,
         /// It can be tried again.
         again: bool,
+        /// Tries it again after a cleanup.
+        then: Option<Again>,
     },
 }
 
@@ -102,6 +118,7 @@ impl Reverts {
 }
 
 /// What to take back.
+#[derive(Clone)]
 pub enum What {
     /// The change with all that goes along, unless it changed since it was seen.
     All(Seen),
@@ -140,8 +157,14 @@ impl State {
         let Some(kept) = kept_folder() else {
             let error =
                 RevertError::new(RevertProblem::NotKept, "There is no folder for settings.");
-            self.revert_failed(path, error, false);
+            self.revert_failed(path, error, false, None);
             return;
+        };
+        let then: Again = {
+            let (change, what) = (change.clone(), what.clone());
+            tools::Once(Rc::new(move || {
+                self.start_revert(change.clone(), what.clone());
+            }))
         };
 
         // Where to go on afterwards. After some lines, the rest of the file.
@@ -185,9 +208,10 @@ impl State {
                 // An added file is unversioned now, and would be added again.
                 self.commit.tick(&gone, false);
                 let entry = Rc::new(Entry {
-                    what: words,
+                    title: format!("Reverted {words}"),
+                    undone: format!("Brought back {words}"),
                     path,
-                    reverted: Arc::new(reverted),
+                    before: Before::Reverted(Arc::new(reverted)),
                     ticked,
                 });
                 reverts.done.update(|done| done.push(entry.clone()));
@@ -196,12 +220,61 @@ impl State {
             }
             Err(error) => {
                 self.picked.set(Some(path.clone()));
-                self.revert_failed(path, error, false);
+                self.revert_failed(path, error, false, Some(then));
             }
         });
     }
 
-    /// Undoes the newest revert.
+    /// Adds an ignore rule, or removes it. It can be undone like a revert.
+    pub fn change_rule(self, rule: Rule, add: bool) {
+        let reverts = self.reverts;
+        if untracked(|| self.busy()) {
+            return;
+        }
+        let found = untracked(|| (self.client.get(), self.folder.get()));
+        let (Some(client), Some(root)) = found else {
+            return;
+        };
+        let then: Again = {
+            let rule = rule.clone();
+            tools::Once(Rc::new(move || self.change_rule(rule.clone(), add)))
+        };
+        let words = ignore::title(&rule);
+        let path = rule.folder.clone();
+        let job = move || client.change_rule(&root, &rule, add);
+        self.run(Job::Rule, Box::new(job), move |result| match result {
+            Ok(None) => reverts.strip.set(Strip::Undone(match add {
+                true => format!("{words} was ignored already"),
+                false => format!("{words} was not ignored any more"),
+            })),
+            Ok(Some(change)) => {
+                let ignores = format!("Ignoring {words}");
+                let shows = format!("No longer ignoring {words}");
+                let (title, undone) = if add {
+                    (ignores, shows)
+                } else {
+                    (shows, ignores)
+                };
+                let entry = Rc::new(Entry {
+                    title,
+                    undone,
+                    path: path.clone(),
+                    before: Before::Rule(Arc::new(change)),
+                    ticked: Vec::new(),
+                });
+                reverts.done.update(|done| done.push(entry.clone()));
+                reverts.strip.set(Strip::Reverted(entry));
+                self.tab.set(Tab::Changes);
+                self.picked.set(Some(path));
+            }
+            Err(error) => {
+                self.tab.set(Tab::Changes);
+                self.revert_failed(path, error, false, Some(then));
+            }
+        });
+    }
+
+    /// Undoes the newest one.
     pub fn start_undo(self) {
         let reverts = self.reverts;
         let newest = move || reverts.done.with(|done| done.last().cloned());
@@ -213,11 +286,17 @@ impl State {
         if untracked(|| self.busy()) {
             return;
         }
-        let reverted = entry.reverted.clone();
-        let job = move || client.undo(&root, &reverted);
+        let before = entry.before.clone();
+        let job = move || match before {
+            Before::Reverted(reverted) => client.undo(&root, &reverted),
+            Before::Rule(change) => client.undo_rule(&root, &change),
+        };
         self.run(Job::Undo, Box::new(job), move |result| {
             // One that can't be undone any more must not hide the ones before it.
-            let again = matches!(&result, Err(e) if e.problem != RevertProblem::ChangedAfter);
+            let again = matches!(&result, Err(e) if !matches!(
+                e.problem,
+                RevertProblem::ChangedAfter | RevertProblem::RuleChangedAfter
+            ));
             if !again {
                 reverts.done.update(|done| {
                     done.pop();
@@ -227,15 +306,23 @@ impl State {
             match result {
                 Ok(()) => {
                     self.commit.tick_again(&entry.ticked);
-                    reverts.strip.set(Strip::Undone(entry.what.clone()));
+                    reverts.strip.set(Strip::Undone(entry.undone.clone()));
                 }
-                Err(error) => self.revert_failed(entry.path.clone(), error, again),
+                Err(error) => {
+                    let then: Again = tools::Once(Rc::new(move || self.start_undo()));
+                    self.revert_failed(entry.path.clone(), error, again, Some(then));
+                }
             }
         });
     }
 
-    fn revert_failed(self, path: String, error: RevertError, again: bool) {
-        let strip = Strip::Failed { path, error, again };
+    fn revert_failed(self, path: String, error: RevertError, again: bool, then: Option<Again>) {
+        let strip = Strip::Failed {
+            path,
+            error,
+            again,
+            then,
+        };
         self.reverts.strip.set(strip);
     }
 
@@ -422,34 +509,47 @@ pub fn outcome(state: State) -> impl IntoElement {
             Strip::Hidden => view().into_element(),
             Strip::Reverted(entry) => strip(
                 state,
-                format!("Reverted {}", entry.what),
+                entry.title.clone(),
                 palette::added(),
-                "The version from before is kept for 30 days.",
+                match &entry.before {
+                    Before::Reverted(_) => "The version from before is kept for 30 days.",
+                    Before::Rule(_) => {
+                        "This is a local change of the folder's properties. Commit it to share it."
+                    }
+                },
                 String::new(),
-                Some(entry.reverted.kept.clone()),
-                Some("Undo"),
+                match &entry.before {
+                    Before::Reverted(reverted) => Some(reverted.kept.clone()),
+                    Before::Rule(_) => None,
+                },
+                (None, Some("Undo")),
             ),
             Strip::Undone(what) => {
-                let next = reverts
-                    .done
-                    .with_untracked(|done| done.last().map(|entry| entry.what.clone()));
+                let next = reverts.done.with_untracked(|done| done.last().cloned());
                 strip(
                     state,
-                    format!("Brought back {what}"),
+                    what,
                     palette::added(),
                     match &next {
-                        Some(_) => "Undo once more brings back what was reverted before that.",
-                        None => "It is as it was before the revert.",
+                        Some(_) => "Undo once more takes back what was done before that.",
+                        None => "It is as it was before.",
                     },
                     String::new(),
                     None,
-                    next.map(|_| "Undo"),
+                    (None, next.map(|_| "Undo")),
                 )
             }
-            Strip::Failed { path, error, again } => {
+            Strip::Failed {
+                path,
+                error,
+                again,
+                then,
+            } => {
+                let locked = error.problem == RevertProblem::WorkingCopyLocked;
                 let (title, advice) = error.problem.explanation(&path);
-                // The title names the item already.
-                let detail = if error.detail == path {
+                // The title names the item already, and for a locked copy Subversion only
+                // asks for the cleanup that the button does.
+                let detail = if locked || error.detail == path {
                     String::new()
                 } else {
                     error.detail
@@ -461,7 +561,10 @@ pub fn outcome(state: State) -> impl IntoElement {
                     advice,
                     detail,
                     error.kept,
-                    again.then_some("Try again"),
+                    (
+                        then.filter(|_| locked),
+                        (again && !locked).then_some("Try again"),
+                    ),
                 )
             }
         }
@@ -475,7 +578,8 @@ fn strip(
     advice: &'static str,
     detail: String,
     kept: Option<PathBuf>,
-    undo: Option<&'static str>,
+    // Cleans up and tries again, and undoes.
+    (clean_up, undo): (Option<Again>, Option<&'static str>),
 ) -> AnyElement {
     let reverts = state.reverts;
     view()
@@ -505,6 +609,14 @@ fn strip(
                 .children((!detail.is_empty()).then(|| words(detail))),
         )
         .children(kept.map(|kept| compact("Show it", move || show(kept.clone()))))
+        .children(clean_up.map(|tools::Once(then)| {
+            let then: tools::Then = Rc::new(move || then());
+            compact("Clean up and try again", move || {
+                state.clean_up(Some(then.clone()));
+            })
+            .disabled(move || state.busy())
+            .test_id("clean-up-and-go-on")
+        }))
         .children(undo.map(|label| {
             let words = move || match reverts.is(Job::Undo) {
                 true => "Undoing…",

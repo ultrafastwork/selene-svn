@@ -6,11 +6,13 @@ pub mod web;
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, Stdio},
+    thread,
+    time::Duration,
 };
 
 use tempfile::TempDir;
-use ultra_svn::svn::SvnCli;
+use ultra_svn::svn::{Ask, Cancel, Question, Reply, Secret, SvnCli};
 
 /// The client under test: `ULTRA_SVN`, or TortoiseSVN's.
 pub fn svn_program() -> PathBuf {
@@ -32,10 +34,55 @@ pub fn client() -> SvnCli {
     client.with(Some(settings()), None)
 }
 
+/// Signs in with the same name whenever it is asked.
+struct Known(&'static str, &'static str);
+
+impl Ask for Known {
+    fn ask(&self, _: Question, _: &Cancel) -> Reply {
+        Reply::SignIn {
+            user: self.0.to_owned(),
+            password: Secret::new(self.1.to_owned()),
+            remember: false,
+        }
+    }
+}
+
+/// A client that signs in as `user`.
+pub fn client_of((user, password): (&'static str, &'static str)) -> SvnCli {
+    let client = SvnCli::at(svn_program()).unwrap();
+    let known = std::sync::Arc::new(Known(user, password));
+    client.with(Some(settings()), Some(known))
+}
+
+/// An `svn update` that is halfway and gets no further.
+pub struct Halfway {
+    update: Child,
+    relay: server::Relay,
+    _server: server::Server,
+}
+
+impl Halfway {
+    /// Ends it, which leaves the working copy locked.
+    pub fn cut_off(&mut self) {
+        let _ = self.update.kill();
+        let _ = self.update.wait();
+        // The server answers again.
+        self.relay.release();
+    }
+}
+
+impl Drop for Halfway {
+    fn drop(&mut self) {
+        self.cut_off();
+    }
+}
+
 /// Who may do what on the server of [`Fixture::protect`].
 pub const ANA: (&str, &str) = ("ana", "right pä ss");
 /// Knows the way in, but may only read.
 pub const BEN: (&str, &str) = ("ben", "ben's word");
+/// May write too.
+pub const CAI: (&str, &str) = ("cai", "cai-secret");
 
 pub struct Fixture {
     temp: TempDir,
@@ -124,10 +171,10 @@ impl Fixture {
              authz-db = authz\nrealm = Test realm\n"
         );
         fs::write(conf.join("svnserve.conf"), general).unwrap();
-        let users = [ANA, BEN].map(|(user, password)| format!("{user} = {password}\n"));
+        let users = [ANA, BEN, CAI].map(|(user, password)| format!("{user} = {password}\n"));
         fs::write(conf.join("passwd"), format!("[users]\n{}", users.concat())).unwrap();
         let anyone = if anyone == "read" { "* = r\n" } else { "" };
-        let rights = format!("[/]\nana = rw\nben = r\n{anyone}");
+        let rights = format!("[/]\nana = rw\ncai = rw\nben = r\n{anyone}");
         fs::write(conf.join("authz"), rights).unwrap();
         let server = server::Server::start(&self.repository());
         // The only place where a password is an argument, and only to prepare the test.
@@ -227,6 +274,78 @@ impl Fixture {
             .args(["load", "--quiet", "--no-flush-to-disk"])
             .arg(self.repository())
             .stdin(fs::File::open(&file).unwrap()));
+    }
+
+    /// Another program updates the working copy, and is held up on the way.
+    pub fn update_halfway(&self) -> Halfway {
+        self.commit_many(60);
+        let server = server::Server::start(&self.repository());
+        let relay = server::Relay::to(&server);
+        self.svn(&["relocate", &format!("svn://127.0.0.1:{}/", relay.port)]);
+        relay.hold();
+        let update = Command::new(svn_program())
+            .args(["update", "--non-interactive", "--config-dir"])
+            .arg(&self.config)
+            .current_dir(&self.wc)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let first = self.wc.join("many00").join("0.txt");
+        for _ in 0..400 {
+            if first.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(first.exists(), "the update didn't begin");
+        // It takes what the relay lets pass, and then waits. Ended before that, it could
+        // leave a file that Subversion has not recorded.
+        let database = self.wc.join(".svn");
+        let size = || {
+            let files = ["wc.db", "wc.db-journal", "wc.db-wal"];
+            files.map(|name| {
+                let about = fs::metadata(database.join(name)).ok()?;
+                Some((about.len(), about.modified().ok()?))
+            })
+        };
+        let (mut last, mut quiet) = (size(), 0);
+        for _ in 0..200 {
+            thread::sleep(Duration::from_millis(50));
+            let now = size();
+            quiet = if now == last { quiet + 1 } else { 0 };
+            last = now;
+            if quiet == 10 {
+                break;
+            }
+        }
+        Halfway {
+            update,
+            relay,
+            _server: server,
+        }
+    }
+
+    /// Someone deletes `path`, and the update that should remove it here can't, because
+    /// it is open. The removal then waits for the next cleanup.
+    pub fn leave_a_removal(&self, path: &str) {
+        let other = self.other();
+        self.svn(&["delete", &other.join(path).display().to_string()]);
+        self.svn(&["commit", "-m", "gone", &other.display().to_string()]);
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut options = fs::OpenOptions::new();
+            options.read(true).share_mode(1);
+            options.open(self.wc.join(path)).unwrap()
+        };
+        let output = Command::new(svn_program())
+            .args(["update", "--non-interactive", "--config-dir"])
+            .arg(&self.config)
+            .current_dir(&self.wc)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "nothing was in the way");
+        drop(held);
     }
 
     /// Makes `script` (a batch file) the repository's `name` hook.

@@ -81,7 +81,7 @@ fn changes(svn: &SvnCli, fixture: &Fixture) -> Vec<Change> {
 
 fn commit(svn: &SvnCli, fixture: &Fixture) -> Result<Committed, CommitError> {
     let changes = changes(svn, fixture);
-    svn.commit(&fixture.wc, &changes, "First\n\nmore", &|_| {})
+    svn.commit(&fixture.wc, &changes, "First\n\nmore", false, &|_| {})
 }
 
 /// The sign-ins in the settings of the test, as `svn` wrote them.
@@ -442,7 +442,10 @@ fn the_password_is_seen_nowhere() {
         user.will_sign_in(ANA, remember);
         let changes = changes(&svn, &fixture);
         let progress = |p| assert!(!format!("{p:?}").contains(ANA.1));
-        told += &format!("{:?}", svn.commit(&fixture.wc, &changes, "m", &progress));
+        told += &format!(
+            "{:?}",
+            svn.commit(&fixture.wc, &changes, "m", false, &progress)
+        );
         assert_eq!(user.asked().len(), 4);
     }
     let seen = fs::read(program.with_file_name("seen.txt")).unwrap();

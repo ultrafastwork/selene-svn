@@ -2,7 +2,7 @@
 
 A fast, native Subversion client, written in Rust with [NSH](https://nsh.dev). There is no web view and no JavaScript engine.
 
-It opens a working copy, lists the local changes, shows their diffs and commits the ones you choose. It shows what an update will bring before it updates, and resolves conflicts in the text. It reverts a file, a block or single lines, and can undo that. It shows the log of the working copy, a folder or a file, with the diff of each revision. What is still missing is in the [roadmap](ROADMAP.md).
+It opens a working copy, lists the local changes, shows their diffs and commits the ones you choose. It shows what an update will bring before it updates, and resolves conflicts in the text. It reverts a file, a block or single lines, and can undo that. It shows the log of the working copy, a folder or a file, with the diff of each revision. It cleans up after an interrupted operation, ignores files, and locks and unlocks them. What is still missing is in the [roadmap](ROADMAP.md).
 
 ![A diff in Ultra SVN, with the list of changes beside it](docs/changes.png)
 
@@ -13,6 +13,8 @@ It opens a working copy, lists the local changes, shows their diffs and commits 
 ![After reverting two lines in Ultra SVN: a strip above the diff offers Undo](docs/revert.png)
 
 ![Resolving a conflict in Ultra SVN: both versions beside each other, and the result below them](docs/conflict.png)
+
+![Taking over a lock in Ultra SVN: the dialog names who has it, since when and why, and Cancel is the default](docs/locks.png)
 
 ## Requirements
 
@@ -57,7 +59,7 @@ Tick the changes to commit, write a message, and press **Commit** or Ctrl+Enter.
 
 **Log** lists the revisions of the whole working copy, the newest first. Pick one to see its files and its message, and a file to see its diff. It only reads.
 
-- For one file or folder, use the picker above the list. **Log of this file** beside a diff does the same. In a narrow window it is only **Log**.
+- For one file or folder, use the picker above the list. **Log of this file** beside a diff does the same. In a narrow window it is only **Log**, or in the **⋯** menu.
 - It loads 200 revisions at a time. **Load 200 more** goes on from there, and **Stop** keeps what has arrived.
 - A renamed or copied file keeps its history under the old names, and its diff compares it with what it was made from.
 - An item that is gone from the newest revision shows its history up to the revision you have.
@@ -90,6 +92,36 @@ Pick a file marked **C** in **Changes**. Your version and theirs show beside eac
 - Files over 512 KB show the result only when you press **Edit the result**, and then without colors, to save memory.
 
 Conflicts in properties, and those of moved or deleted items, still need TortoiseSVN or `svn`. Ultra SVN says which kind it is.
+
+## Clean up
+
+When an operation was interrupted, the working copy stays locked. Ultra SVN says so above the list. **Clean up** there, or **More** > **Clean up…**, puts it in order. If a commit, an update, a revert or a resolved conflict met the lock, one button cleans up and goes on with it. Your message, ticks and choices stay.
+
+- Ultra SVN doesn't clean up while another Subversion program has the working copy open, and names that program. If it can't tell, it says why and asks first.
+- A cleanup deletes no unversioned files. If finishing the interrupted work overwrites or removes a file, the version from before is kept for 30 days in `%LOCALAPPDATA%\app.ultra.svn\kept`.
+- If another program was stopped at a bad moment, one new file can be left that Subversion doesn't know yet. It shows as unversioned, and **Incoming** says that it will conflict. Remove it before you update, as below, if it isn't yours.
+
+**More** > **Remove unversioned files…** shows the exact list first. Ignored files are in it, but not ticked. What you tick goes to the Recycle Bin. What can't go there stays where it is, and Ultra SVN says so.
+
+## Ignore
+
+Pick an unversioned item and press **Ignore…**. You can ignore that item, all files with its extension in the folder, or that extension in the folders below too.
+
+- Each choice shows the rule, and how many items it hides now.
+- The rule is a property of the folder (`svn:ignore` or `svn:global-ignores`). It is a local change, so commit it to share it.
+- Rules that are there already stay as they are, in the same order. **Undo** or Ctrl+Z takes the new one back.
+- **More** > **Ignored files…** lists what is ignored and by which rule. **Stop ignoring** takes the whole rule away.
+- A versioned file can't be ignored. The **⋯** menu beside its diff says why.
+
+## Lock and unlock
+
+Use the **⋯** menu beside a diff for one file, or **More** > **Locks…** for several. A message is optional.
+
+- Files you have locked are marked **locked** in **Changes**. For a file of someone else, their name shows after Ultra SVN asked the server, and **Locks…** says since when and why.
+- **Locks…** also lists the files with `svn:needs-lock`. They are read-only until you lock them.
+- A commit gives your locks back. Tick **Keep my lock** to keep them.
+- If someone else has the lock, Ultra SVN says who. **Take over…** and **Break…** name that person and ask first.
+- If your lock was taken or broken, the next update or a refused commit says so. A lock that was only broken doesn't stop a commit, because Subversion allows it.
 
 ## Sign in
 
@@ -174,6 +206,12 @@ Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default fea
 | `src/svn/log.rs` | The revisions of an item, what each changed, and those diffs |
 | `src/svn/conflict.rs` | Reading a conflict, and resolving it without losing either version |
 | `src/svn/revert.rs` | Reverting items and lines, and undoing that |
+| `src/svn/cleanup.rs` | Cleaning up after an interrupted operation |
+| `src/svn/in_use.rs` | Whether another program is using a working copy |
+| `src/svn/steps.rs` | Which files the interrupted operation still has to change |
+| `src/svn/recycle.rs` | Listing unversioned files, and moving them to the Recycle Bin |
+| `src/svn/ignore.rs` | The rules for ignored files, and changing them |
+| `src/svn/lock.rs` | Locking, unlocking, taking over and breaking locks |
 | `src/svn/auth.rs` | Signing in and trusting servers: when to ask, and going on after it |
 | `src/svn/store.rs` | Subversion's saved sign-ins and trusted certificates |
 | `src/svn/probe.rs` | Reading a server's realm and certificate |
@@ -185,9 +223,9 @@ Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default fea
 | `src/merge.rs` | The result of a conflict while you choose and type |
 | `src/lines.rs` | Which old line stands beside which new one, for reverting single lines |
 | `src/when.rs` | Dates in Windows' format and time zone |
-| `src/ui/` | The window, the lists of local and incoming changes, the log, the commit panel, the diff, reverting, the conflict view and the sign-in and certificate dialogs |
+| `src/ui/` | The window, the lists of local and incoming changes, the log, the commit panel, the diff, reverting, the conflict view, and the dialogs for signing in, certificates, cleaning up, ignoring, removing and locks |
 | `src/recent.rs` | The folder to open at the start, kept in `%APPDATA%\app.ultra.svn` |
-| `tests/` | The backend, committing, updating, the log, resolving, reverting, signing in, certificates and the UI, all against real working copies |
+| `tests/` | The backend, committing, updating, the log, resolving, reverting, cleaning up, the Recycle Bin, ignoring, locks, signing in, certificates and the UI, all against real working copies |
 | `benches/budget/` | The performance budget, measured on real windows |
 
 ## License
