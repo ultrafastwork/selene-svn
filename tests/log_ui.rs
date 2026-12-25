@@ -58,12 +58,12 @@ fn the_log_shows_each_revision_with_its_files_and_diffs() {
     app.press("id:tab-log").unwrap();
     wait(&mut app, "3 revisions");
     // The newest one shows without a press.
-    wait(&mut app, "2 files in r3");
+    wait(&mut app, "2 changes in r3");
     app.wait_for("Moved from src/a.txt in r3").unwrap();
     app.wait_for("+1").unwrap();
 
     app.press("label:Revision 2, Edit both").unwrap();
-    wait(&mut app, "2 files in r2");
+    wait(&mut app, "2 changes in r2");
     app.wait_for("Because they were short").unwrap();
     app.wait_for("label:In revision note.txt, Modified")
         .unwrap();
@@ -85,12 +85,12 @@ fn a_new_revision_shows_after_refresh() {
     app.press("id:tab-log").unwrap();
     wait(&mut app, "3 revisions");
     app.press("label:Revision 1, Start").unwrap();
-    wait(&mut app, "3 files in r1");
+    wait(&mut app, "3 changes in r1");
     fixture.commit_elsewhere("note.txt", "theirs\n");
     app.press("Refresh").unwrap();
     wait(&mut app, "4 revisions");
     // The one that was picked stays.
-    app.wait_for("3 files in r1").unwrap();
+    app.wait_for("3 changes in r1").unwrap();
 }
 
 #[test]

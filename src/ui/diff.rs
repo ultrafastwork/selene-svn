@@ -477,7 +477,12 @@ fn header(
                         .number_of_lines(1)
                         .text_overflow(EllipsizeMode::Middle),
                 )
-                .child(caption(detail).text_xs()),
+                .child(
+                    caption(detail)
+                        .text_xs()
+                        .number_of_lines(1)
+                        .text_overflow(EllipsizeMode::Middle),
+                ),
         )
         .child(when(
             move || stats.with(|s| s.is_some()),
@@ -490,8 +495,9 @@ fn header(
                     .child(count(deleted, palette::deleted()))
             },
         ))
-        .child(dynamic(move || match place.get() {
-            Some((place, folder)) => {
+        // Together, so that one that is not there leaves no gap.
+        .child(dynamic(move || {
+            let log = place.get().map(|(place, folder)| {
                 let long = if folder {
                     "Log of this folder"
                 } else {
@@ -504,13 +510,10 @@ fn header(
                 revert::compact(label, move || state.open_log_of(place.clone()))
                     .accessibility_label(long)
                     .test_id("log-of-this")
-                    .into_element()
-            }
-            None => view().into_element(),
-        }))
-        .child(dynamic(move || match whole.get() {
-            Some((change, seen)) => revert::whole(state, change, seen).into_element(),
-            None => view().into_element(),
+            });
+            let whole = whole.get();
+            let whole = whole.map(|(change, seen)| revert::whole(state, change, seen));
+            view().flex_row().gap_3().children(log).children(whole)
         }))
         .child(when(
             move || stats.with(|s| s.is_some()),

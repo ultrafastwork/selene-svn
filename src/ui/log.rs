@@ -486,7 +486,12 @@ pub fn panel(state: State) -> impl IntoElement {
         .flex_1()
         .handle_style(|s| s.bg(palette::border()))
         .handle_accessibility_label("Resize the list of files")
-        .child(resizable_panel().child(revisions))
+        .child(
+            resizable_panel()
+                // At least one revision stays in sight in a low window.
+                .size_range(px(200.0)..px(4000.0))
+                .child(revisions),
+        )
         .child(
             resizable_panel()
                 .size(px(240.0))
@@ -752,8 +757,8 @@ fn files(state: State) -> impl IntoElement {
             None if loaded.loading() => "Reading the files…".to_owned(),
             None => String::new(),
             Some((revision, found)) => match found.items.len() {
-                1 => format!("1 file in r{revision}"),
-                n => format!("{n} files in r{revision}"),
+                1 => format!("1 change in r{revision}"),
+                n => format!("{n} changes in r{revision}"),
             },
         })
     };
@@ -952,7 +957,7 @@ pub fn nothing(state: State) -> AnyElement {
                 .child(caption("Reading the files…"))
                 .into_element(),
             None => centered()
-                .child(caption("This revision shows no files."))
+                .child(caption("This revision shows no changes."))
                 .into_element(),
         };
     }
