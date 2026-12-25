@@ -89,7 +89,7 @@ What this comparison can't say:
 - SmartSVN also builds a folder tree and loads more than local changes. It was an evaluation copy with its first settings.
 - TortoiseSVN's icon overlays and its background cache (`TSVNCache`) are not counted, in time or in memory. Selene has nothing like them.
 - Ticking, filtering, scrolling and SmartSVN's diff were not measured in the other two. Their windows are made of other parts, which can't be driven and timed in the same way.
-- Update was not measured. Log, blame and merge can't be compared: Selene doesn't have them yet.
+- Update and log were not measured. Blame and merge can't be compared: Selene doesn't have them yet.
 
 ### Where Selene is behind
 
@@ -122,7 +122,7 @@ The order matters: each milestone is useful by itself, and the riskiest question
 - [x] Preview what an update will bring, then update everything or one folder
 - [x] Resolve text conflicts: mine, theirs, both, or edit the result in a three-way view
 - [x] Revert a file, a block or a line, with Undo
-- [ ] Log of a file, folder or working copy, with the diff of each revision
+- [x] Log of a file, folder or working copy, with the diff of each revision
 - [ ] Sign-in and certificate prompts, with passwords kept only by Subversion or Windows
 - [ ] Cleanup, ignore, lock and unlock
 

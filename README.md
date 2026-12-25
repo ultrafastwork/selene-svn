@@ -2,9 +2,11 @@
 
 A fast, native Subversion client, written in Rust with [NSH](https://nsh.dev). There is no web view and no JavaScript engine.
 
-It opens a working copy, lists the local changes, shows their diffs and commits the ones you choose. It shows what an update will bring before it updates, and resolves conflicts in the text. It reverts a file, a block or single lines, and can undo that. It can't show the log yet; see the [roadmap](ROADMAP.md).
+It opens a working copy, lists the local changes, shows their diffs and commits the ones you choose. It shows what an update will bring before it updates, and resolves conflicts in the text. It reverts a file, a block or single lines, and can undo that. It shows the log of the working copy, a folder or a file, with the diff of each revision. What is still missing is in the [roadmap](ROADMAP.md).
 
 ![A diff in Selene, with the list of changes beside it](docs/changes.png)
+
+![The log in Selene: revisions at the left with their files below them, and the message and diff beside them](docs/log.png)
 
 ![After reverting two lines in Selene: a strip above the diff offers Undo](docs/revert.png)
 
@@ -48,6 +50,17 @@ Tick the changes to commit, write a message, and press **Commit** or Ctrl+Enter.
 - **Stop** ends an update and cleans up after it. What had already arrived stays, and the next update brings the rest.
 - Externals are not updated.
 - Selene asks the server only when you open **Incoming**, press **Refresh** after that, or commit or update.
+
+## Log
+
+**Log** lists the revisions of the whole working copy, the newest first. Pick one to see its files and its message, and a file to see its diff. It only reads.
+
+- For one file or folder, use the picker above the list. **Log of this file** beside a diff does the same. In a narrow window it is only **Log**.
+- It loads 200 revisions at a time. **Load 200 more** goes on from there, and **Stop** keeps what has arrived.
+- A renamed or copied file keeps its history under the old names, and its diff compares it with what it was made from.
+- An item that is gone from the newest revision shows its history up to the revision you have.
+- Binary files and files over 8 MB have no diff.
+- Selene asks the server when you open **Log**, load more, pick a revision or a file, or press **Refresh** after that. Nothing is kept on disk, so it needs the server each time.
 
 ## Revert
 
@@ -137,6 +150,7 @@ Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default fea
 | `src/svn/plan.rs` | What has to be added, deleted and committed for the ticked changes |
 | `src/svn/commit.rs` | Committing, and its errors in plain words |
 | `src/svn/update.rs` | What an update will bring, updating, and stopping it |
+| `src/svn/log.rs` | The revisions of an item, what each changed, and those diffs |
 | `src/svn/conflict.rs` | Reading a conflict, and resolving it without losing either version |
 | `src/svn/revert.rs` | Reverting items and lines, and undoing that |
 | `src/svn/files.rs` | Keeping and replacing files so that nothing is lost |
@@ -145,9 +159,10 @@ Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default fea
 | `src/svn/names.rs` | File names in a form `svn.exe` can read |
 | `src/merge.rs` | The result of a conflict while you choose and type |
 | `src/lines.rs` | Which old line stands beside which new one, for reverting single lines |
-| `src/ui/` | The window, the lists of local and incoming changes, the commit panel, the diff, reverting and the conflict view |
+| `src/when.rs` | Dates in Windows' format and time zone |
+| `src/ui/` | The window, the lists of local and incoming changes, the log, the commit panel, the diff, reverting and the conflict view |
 | `src/recent.rs` | The folder to open at the start, kept in `%APPDATA%\app.selene.svn` |
-| `tests/` | The backend, committing, updating, resolving, reverting and the UI, all against real working copies |
+| `tests/` | The backend, committing, updating, the log, resolving, reverting and the UI, all against real working copies |
 | `benches/budget/` | The performance budget, measured on real windows |
 
 ## License
