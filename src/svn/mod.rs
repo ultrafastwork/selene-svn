@@ -7,6 +7,7 @@ mod commit;
 mod conflict;
 mod decode;
 mod files;
+mod log;
 mod names;
 mod old_texts;
 mod plan;
@@ -27,6 +28,7 @@ pub use conflict::{
     Choice, Conflict, Merged, Part, Resolution, ResolveError, ResolveProblem, Shape, Side,
     has_markers,
 };
+pub use log::{LogPart, LogSource, Revision, Touched, TouchedItems};
 pub use plan::{Plan, find, is_in};
 pub use revert::{RevertError, RevertProblem, Reverted, Seen, Swap, covered};
 pub use update::{
@@ -84,6 +86,40 @@ pub trait SvnBackend: Send + Sync {
         cancel: &Cancel,
         progress: &dyn Fn(UpdateProgress),
     ) -> Result<Updated, UpdateError>;
+    /// Finds the item at `path`, a path from `root`, in the repository. `None` is one
+    /// that was never committed. It doesn't ask the server.
+    fn log_source(
+        &self,
+        root: &Path,
+        path: &str,
+        cancel: &Cancel,
+    ) -> Result<Option<LogSource>, UpdateError>;
+    /// Reads up to `limit` revisions of `source`, the newest first, and gives each to
+    /// `found` as it arrives. `after` is the oldest one that was read before.
+    fn log(
+        &self,
+        source: &LogSource,
+        after: Option<u64>,
+        limit: usize,
+        cancel: &Cancel,
+        found: &mut dyn FnMut(Revision),
+    ) -> Result<LogPart, UpdateError>;
+    /// Lists what `revision` of `source` changed.
+    fn touched(
+        &self,
+        source: &LogSource,
+        revision: u64,
+        cancel: &Cancel,
+    ) -> Result<TouchedItems, UpdateError>;
+    /// Loads what `revision` did to `touched`, one of what [`SvnBackend::touched`]
+    /// gives for `source`.
+    fn touched_diff(
+        &self,
+        source: &LogSource,
+        revision: u64,
+        touched: &Touched,
+        cancel: &Cancel,
+    ) -> Result<Diff, SvnError>;
     /// Reads the conflict of the item at `path`, a path from `root`.
     fn conflict(&self, root: &Path, path: &str, cancel: &Cancel) -> Result<Conflict, SvnError>;
     /// Puts the result in the file and marks `conflict` as resolved, unless anything

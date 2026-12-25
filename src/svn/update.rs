@@ -359,7 +359,7 @@ fn url(
 }
 
 /// `path` with the characters a URL can't hold as `%20` and the like.
-fn encode(path: &str) -> String {
+pub(super) fn encode(path: &str) -> String {
     let mut url = String::with_capacity(path.len());
     for byte in path.bytes() {
         if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {

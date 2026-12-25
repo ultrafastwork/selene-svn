@@ -12,9 +12,10 @@ use std::{
 
 use super::{
     Cancel, Change, ChangeKind, CommitError, CommitProgress, Committed, Conflict, Diff, Incoming,
-    IncomingItem, Resolution, ResolveError, RevertError, Reverted, Seen, SvnBackend, SvnError,
-    Swap, UpdateError, UpdateProgress, Updated, Version, WorkingCopy, commit, conflict, decode,
-    names, old_texts::OldTexts, revert, stamp::Stamp, update, xml,
+    IncomingItem, LogPart, LogSource, Resolution, ResolveError, RevertError, Reverted, Revision,
+    Seen, SvnBackend, SvnError, Swap, Touched, TouchedItems, UpdateError, UpdateProgress, Updated,
+    Version, WorkingCopy, commit, conflict, decode, log, names, old_texts::OldTexts, revert,
+    stamp::Stamp, update, xml,
 };
 
 /// The oldest client Selene runs: the first without CVE-2024-45720 (argument
@@ -150,12 +151,12 @@ impl SvnCli {
             mut stdout,
             errors,
         } = self.start(folder, args)?;
-        cancel.attach(child);
+        let id = cancel.attach(child);
 
         let result = read(&mut stdout);
         drop(stdout);
         let mut child = cancel
-            .detach()
+            .detach(id)
             .ok_or_else(|| SvnError::Io("the process was lost".to_owned()))?;
         if result.is_err() {
             let _ = child.kill();
@@ -210,20 +211,33 @@ impl SvnCli {
     ) -> Result<Diff, SvnError> {
         let path = local(root, path);
         let range = revision.map_or("BASE".to_owned(), |to| format!("BASE:{to}"));
-        let args = [
-            OsStr::new("diff"),
-            OsStr::new("--non-interactive"),
-            // Never the external diff program of the user's configuration.
-            OsStr::new("--internal-diff"),
-            OsStr::new("--properties-only"),
-            OsStr::new("--depth"),
-            OsStr::new("empty"),
+        let what = [
             OsStr::new("--revision"),
             OsStr::new(&range),
             // Unlike the other commands, `diff` takes a local path as it is.
             path.as_os_str(),
         ];
-        let bytes = self.run_in(Some(root), args, cancel, read_limited)?;
+        self.property_diff(Some(root), &what, cancel)
+    }
+
+    /// How the properties of one item differ between the two sides that `what` names.
+    pub(super) fn property_diff(
+        &self,
+        folder: Option<&Path>,
+        what: &[&OsStr],
+        cancel: &Cancel,
+    ) -> Result<Diff, SvnError> {
+        let args = [
+            "diff",
+            "--non-interactive",
+            // Never the external diff program of the user's configuration.
+            "--internal-diff",
+            "--properties-only",
+            "--depth",
+            "empty",
+        ];
+        let args = args.iter().map(OsStr::new).chain(what.iter().copied());
+        let bytes = self.run_in(folder, args, cancel, read_limited)?;
         let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
         // The changes come after a header of absolute paths and a ruler.
         let changes = text
@@ -359,6 +373,45 @@ impl SvnBackend for SvnCli {
         progress: &dyn Fn(UpdateProgress),
     ) -> Result<Updated, UpdateError> {
         update::update(self, root, folder, incoming, cancel, progress)
+    }
+
+    fn log_source(
+        &self,
+        root: &Path,
+        path: &str,
+        cancel: &Cancel,
+    ) -> Result<Option<LogSource>, UpdateError> {
+        log::source(self, root, path, cancel)
+    }
+
+    fn log(
+        &self,
+        source: &LogSource,
+        after: Option<u64>,
+        limit: usize,
+        cancel: &Cancel,
+        found: &mut dyn FnMut(Revision),
+    ) -> Result<LogPart, UpdateError> {
+        log::log(self, source, after, limit, cancel, found)
+    }
+
+    fn touched(
+        &self,
+        source: &LogSource,
+        revision: u64,
+        cancel: &Cancel,
+    ) -> Result<TouchedItems, UpdateError> {
+        log::touched(self, source, revision, cancel)
+    }
+
+    fn touched_diff(
+        &self,
+        source: &LogSource,
+        revision: u64,
+        touched: &Touched,
+        cancel: &Cancel,
+    ) -> Result<Diff, SvnError> {
+        log::diff(self, source, revision, touched, cancel)
     }
 
     fn conflict(&self, root: &Path, path: &str, cancel: &Cancel) -> Result<Conflict, SvnError> {

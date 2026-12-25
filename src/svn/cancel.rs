@@ -8,23 +8,24 @@ use std::{
     },
 };
 
-/// Shared between a task and the process it runs: cancelling ends the process.
+/// Shared between a task and the processes it runs: cancelling ends them.
 #[derive(Clone, Default)]
 pub struct Cancel(Arc<Inner>);
 
 #[derive(Default)]
 struct Inner {
     cancelled: AtomicBool,
-    child: Mutex<Option<Child>>,
+    /// The processes, by a number of their own: two can run beside each other.
+    children: Mutex<Vec<(u32, Child)>>,
 }
 
 impl Cancel {
     pub fn cancel(&self) {
         // The flag is set under the lock, so `attach` either sees it or has
         // already stored the process that is killed here.
-        let mut child = self.child();
+        let mut children = self.children();
         self.0.cancelled.store(true, Ordering::Release);
-        if let Some(child) = child.as_mut() {
+        for (_, child) in children.iter_mut() {
             let _ = child.kill();
         }
     }
@@ -33,21 +34,30 @@ impl Cancel {
         self.0.cancelled.load(Ordering::Acquire)
     }
 
-    pub(super) fn attach(&self, mut child: Child) {
-        let mut slot = self.child();
+    /// Gives the number to [`Cancel::detach`] it with.
+    pub(super) fn attach(&self, mut child: Child) -> u32 {
+        let mut children = self.children();
         if self.is_cancelled() {
             let _ = child.kill();
         }
-        *slot = Some(child);
+        // No two processes that are not waited for yet share an id.
+        let id = child.id();
+        children.push((id, child));
+        id
     }
 
     /// Takes the process back to wait for it.
-    pub(super) fn detach(&self) -> Option<Child> {
-        self.child().take()
+    pub(super) fn detach(&self, id: u32) -> Option<Child> {
+        let mut children = self.children();
+        let at = children.iter().position(|(other, _)| *other == id)?;
+        Some(children.swap_remove(at).1)
     }
 
-    fn child(&self) -> MutexGuard<'_, Option<Child>> {
-        self.0.child.lock().unwrap_or_else(PoisonError::into_inner)
+    fn children(&self) -> MutexGuard<'_, Vec<(u32, Child)>> {
+        self.0
+            .children
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 

@@ -12,7 +12,7 @@ use quick_xml::{
     reader::Reader,
 };
 
-use super::{Change, ChangeKind, SvnError, WorkingCopy, conflict::Recorded};
+use super::{Change, ChangeKind, Revision, SvnError, Touched, WorkingCopy, conflict::Recorded};
 
 fn bad(error: impl std::fmt::Display) -> SvnError {
     SvnError::BadOutput(error.to_string())
@@ -400,6 +400,134 @@ fn story(reason: &str, action: &str) -> String {
         _ => "someone else changed it too",
     };
     format!("{here}, and {there}.")
+}
+
+/// Where an item is in the repository.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Place {
+    pub url: String,
+    pub root: String,
+    /// `None` for an item that was never committed.
+    pub revision: Option<u64>,
+    pub folder: bool,
+    /// The URL and revision it was copied from.
+    pub copied_from: Option<(String, u64)>,
+}
+
+/// Reads `svn info --xml` of several items, in the order they were asked for.
+pub fn places(input: impl BufRead) -> Result<Vec<Place>, SvnError> {
+    let mut reader = Reader::from_reader(input);
+    let mut buffer = Vec::new();
+    let mut found = Vec::new();
+    let (mut place, mut text, mut from) = (Place::default(), String::new(), String::new());
+    loop {
+        match reader.read_event_into(&mut buffer).map_err(bad)? {
+            Event::Start(tag) => {
+                text.clear();
+                if tag.name().as_ref() == "entry" {
+                    place.revision = attribute(&tag, "revision")?.and_then(|r| r.parse().ok());
+                    place.folder = attribute(&tag, "kind")?.as_deref() == Some("dir");
+                }
+            }
+            Event::Text(part) => text.push_str(&part),
+            Event::GeneralRef(entity) => resolve_entity(&entity, &mut text)?,
+            Event::End(tag) => match tag.name().as_ref() {
+                "url" => place.url = std::mem::take(&mut text),
+                "root" => place.root = std::mem::take(&mut text),
+                "copy-from-url" => from = std::mem::take(&mut text),
+                "copy-from-rev" => {
+                    let revision = text.trim().parse().ok();
+                    place.copied_from = revision.map(|r| (std::mem::take(&mut from), r));
+                }
+                "entry" => found.push(std::mem::take(&mut place)),
+                _ => {}
+            },
+            Event::Eof => return Ok(found),
+            _ => {}
+        }
+        buffer.clear();
+    }
+}
+
+/// Reads `svn log --xml`, and gives each revision to `found` as it arrives.
+pub fn log(input: impl BufRead, found: &mut dyn FnMut(Revision)) -> Result<(), SvnError> {
+    let mut reader = Reader::from_reader(input);
+    let mut buffer = Vec::new();
+    let (mut revision, mut text) = (Revision::default(), String::new());
+    loop {
+        match reader.read_event_into(&mut buffer).map_err(bad)? {
+            Event::Start(tag) => {
+                text.clear();
+                if tag.name().as_ref() == "logentry" {
+                    let number = attribute(&tag, "revision")?.and_then(|r| r.parse().ok());
+                    revision.number = number.ok_or_else(|| bad("a revision has no number"))?;
+                }
+            }
+            // `svn` ends its lines with CR LF.
+            Event::Text(part) => text.extend(part.chars().filter(|c| *c != '\r')),
+            Event::GeneralRef(entity) => resolve_entity(&entity, &mut text)?,
+            Event::End(tag) => match tag.name().as_ref() {
+                "author" => revision.author = std::mem::take(&mut text),
+                "date" => revision.date = std::mem::take(&mut text),
+                "msg" => revision.message = std::mem::take(&mut text).trim().to_owned(),
+                "logentry" => found(std::mem::take(&mut revision)),
+                "log" => return Ok(()),
+                _ => {}
+            },
+            Event::Eof => return Err(bad("the log ended early")),
+            _ => {}
+        }
+        buffer.clear();
+    }
+}
+
+/// Reads the paths of `svn log --verbose --xml`. What one was copied from is in
+/// [`Touched::old`].
+pub fn touched(input: impl BufRead) -> Result<Vec<Touched>, SvnError> {
+    let mut reader = Reader::from_reader(input);
+    let mut buffer = Vec::new();
+    let mut found = Vec::new();
+    let (mut item, mut text) = (Touched::default(), String::new());
+    loop {
+        match reader.read_event_into(&mut buffer).map_err(bad)? {
+            Event::Start(tag) => {
+                text.clear();
+                if tag.name().as_ref() == "path" {
+                    let is = |name| Ok::<_, SvnError>(attribute(&tag, name)?.map(|v| v == "true"));
+                    item.properties = is("prop-mods")? == Some(true);
+                    item.kind = match attribute(&tag, "action")?.as_deref() {
+                        Some("A") => ChangeKind::Added,
+                        Some("D") => ChangeKind::Deleted,
+                        Some("R") => ChangeKind::Replaced,
+                        // Old servers don't say what was modified.
+                        _ if item.properties && is("text-mods")? == Some(false) => {
+                            ChangeKind::Properties
+                        }
+                        _ => ChangeKind::Modified,
+                    };
+                    item.folder = attribute(&tag, "kind")?.as_deref() == Some("dir");
+                    let from = attribute(&tag, "copyfrom-path")?;
+                    let at = attribute(&tag, "copyfrom-rev")?.and_then(|r| r.parse().ok());
+                    item.old = from
+                        .zip(at)
+                        .map(|(path, at)| (path.trim_start_matches('/').into(), at));
+                }
+            }
+            Event::Text(part) => text.push_str(&part),
+            Event::GeneralRef(entity) => resolve_entity(&entity, &mut text)?,
+            Event::End(tag) => match tag.name().as_ref() {
+                "path" => {
+                    item.path = text.trim_start_matches('/').to_owned();
+                    found.push(std::mem::take(&mut item));
+                }
+                "log" => return Ok(found),
+                _ => {}
+            },
+            Event::Eof => return Err(bad("the list of paths ended early")),
+            _ => {}
+        }
+        buffer.clear();
+    }
 }
 
 /// Reads `svn info --xml` of one path.
