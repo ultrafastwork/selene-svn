@@ -1,8 +1,5 @@
 //! A throwaway repository and working copy made with the real `svn`.
 
-// Each test program uses only some of it.
-#![allow(dead_code)]
-
 pub mod server;
 
 use std::{

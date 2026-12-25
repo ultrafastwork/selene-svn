@@ -1,10 +1,8 @@
 //! Committing with the real `svn`.
 
-mod common;
-
 use std::{cell::RefCell, fs, net::TcpListener, process::Command, thread, time::Duration};
 
-use common::{Fixture, svn_program};
+use crate::common::{Fixture, svn_program};
 use selene_svn::svn::{
     Cancel, Change, ChangeKind, CommitError, CommitProblem, CommitProgress, Committed, Diff,
     SvnBackend, SvnCli,

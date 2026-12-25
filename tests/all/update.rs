@@ -1,11 +1,9 @@
 //! Previewing and running updates against the real `svn`.
 
-mod common;
-
 use std::{cell::Cell, fs, thread};
 
-use common::server::Server;
-use common::{Fixture, svn_program};
+use crate::common::server::Server;
+use crate::common::{Fixture, svn_program};
 use selene_svn::svn::{
     Cancel, ChangeKind, Diff, Incoming, Meets, SvnBackend, SvnCli, UpdateError, UpdateProblem,
     Updated,

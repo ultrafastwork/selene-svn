@@ -1,10 +1,8 @@
 //! Reading and resolving conflicts, against the real `svn`.
 
-mod common;
-
 use std::{fs, os::windows::fs::OpenOptionsExt, path::PathBuf};
 
-use common::{Fixture, svn_program};
+use crate::common::{Fixture, svn_program};
 use selene_svn::svn::{
     Cancel, ChangeKind, Choice, Conflict, Merged, Part, Resolution, ResolveError, ResolveProblem,
     Shape, Side, SvnBackend, SvnCli,

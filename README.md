@@ -102,7 +102,13 @@ Selene has no login dialog. It uses the credentials Subversion has saved, so if 
 cargo test
 ```
 
-The tests make real repositories, so they need `svn.exe` and Subversion's other programs from the same folder. One test program starts a server that only this computer can reach.
+The tests make real repositories, so they need `svn.exe` and Subversion's other programs from the same folder. Some start a server that only this computer can reach.
+
+They are all in one program, `tests/all`, because each program would hold its own copy of NSH. Put new tests there too. To run one file of them:
+
+```powershell
+cargo test --test all log_ui::
+```
 
 The checks on GitHub are turned off, so run these before a push too:
 

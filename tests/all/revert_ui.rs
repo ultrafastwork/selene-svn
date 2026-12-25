@@ -1,7 +1,5 @@
 //! Reverting and undoing in the real UI, headless, over real working copies.
 
-mod common;
-
 use std::{
     fs,
     os::windows::fs::OpenOptionsExt,
@@ -9,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::Fixture;
+use crate::common::Fixture;
 use nsh_core::{
     geometry::{point, px, size},
     platform::Os,

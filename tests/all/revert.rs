@@ -1,7 +1,5 @@
 //! Taking changes back and undoing that, against the real `svn`.
 
-mod common;
-
 use std::{
     collections::BTreeMap,
     fs,
@@ -9,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use common::{Fixture, svn_program};
+use crate::common::{Fixture, svn_program};
 use selene_svn::svn::{
     Cancel, Change, ChangeKind, Diff, RevertError, RevertProblem, Reverted, Seen, SvnBackend,
     SvnCli, Swap, covered, find,

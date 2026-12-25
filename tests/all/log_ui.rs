@@ -1,11 +1,9 @@
 //! The log in the real UI, headless, over a real working copy.
 
-mod common;
-
 use std::{fs, path::Path, time::Duration};
 
-use common::Fixture;
-use common::server::{Relay, Server};
+use crate::common::Fixture;
+use crate::common::server::{Relay, Server};
 use nsh_core::{
     geometry::{px, size},
     platform::Os,

@@ -1,10 +1,8 @@
 //! Resolving conflicts in the real UI, headless, over real working copies.
 
-mod common;
-
 use std::{fs, os::windows::fs::OpenOptionsExt, path::Path, time::Duration};
 
-use common::Fixture;
+use crate::common::Fixture;
 use nsh_core::{
     geometry::{px, size},
     platform::Os,

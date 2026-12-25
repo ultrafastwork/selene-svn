@@ -1,8 +1,6 @@
 //! The backend against the real `svn`.
 
-mod common;
-
-use common::{Fixture, svn_program};
+use crate::common::{Fixture, svn_program};
 use selene_svn::svn::{Cancel, Change, ChangeKind, Diff, SvnBackend, SvnCli, SvnError};
 
 fn client() -> SvnCli {

@@ -1,11 +1,9 @@
 //! Reading histories with the real `svn`.
 
-mod common;
-
 use std::fs;
 
-use common::server::Server;
-use common::{Fixture, svn_program};
+use crate::common::server::Server;
+use crate::common::{Fixture, svn_program};
 use selene_svn::svn::{
     Cancel, ChangeKind, Diff, LogPart, LogSource, Revision, SvnBackend, SvnCli, SvnError,
     TouchedItems, UpdateProblem,
