@@ -21,6 +21,11 @@ pub fn border() -> AdaptiveColor {
     AdaptiveColor::rgb(0xe2e5ef, 0x262c3d)
 }
 
+/// What lies over the window while it asks something.
+pub fn shade() -> AdaptiveColor {
+    AdaptiveColor::rgb(0x1b2033, 0x05070c).opacity(0.5)
+}
+
 /// The outline of an empty checkbox, which has to be seen on its own.
 pub fn control() -> AdaptiveColor {
     AdaptiveColor::rgb(0x858da3, 0x6c7590)

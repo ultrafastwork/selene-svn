@@ -1,6 +1,7 @@
 //! A throwaway repository and working copy made with the real `svn`.
 
 pub mod server;
+pub mod web;
 
 use std::{
     env, fs,
@@ -9,6 +10,7 @@ use std::{
 };
 
 use tempfile::TempDir;
+use ultra_svn::svn::SvnCli;
 
 /// The client under test: `ULTRA_SVN`, or TortoiseSVN's.
 pub fn svn_program() -> PathBuf {
@@ -17,6 +19,23 @@ pub fn svn_program() -> PathBuf {
         PathBuf::from,
     )
 }
+
+/// A folder for Subversion's settings that no test needs anything in. The user's own is
+/// never read or written.
+pub fn settings() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("subversion")
+}
+
+/// A client that asks nobody.
+pub fn client() -> SvnCli {
+    let client = SvnCli::at(svn_program()).unwrap();
+    client.with(Some(settings()), None)
+}
+
+/// Who may do what on the server of [`Fixture::protect`].
+pub const ANA: (&str, &str) = ("ana", "right pä ss");
+/// Knows the way in, but may only read.
+pub const BEN: (&str, &str) = ("ben", "ben's word");
 
 pub struct Fixture {
     temp: TempDir,
@@ -89,6 +108,35 @@ impl Fixture {
         fixture
     }
 
+    /// Subversion's settings for one test alone.
+    pub fn settings(&self) -> PathBuf {
+        let beside = self.temp.path().join("settings");
+        fs::create_dir_all(&beside).unwrap();
+        beside.join("Subversion")
+    }
+
+    /// Puts the repository on a server that wants a sign-in, for reading too unless
+    /// `anyone` is `read`, and lets the working copy use it.
+    pub fn protect(&self, anyone: &str) -> server::Server {
+        let conf = self.repository().join("conf");
+        let general = format!(
+            "[general]\nanon-access = {anyone}\nauth-access = write\npassword-db = passwd\n\
+             authz-db = authz\nrealm = Test realm\n"
+        );
+        fs::write(conf.join("svnserve.conf"), general).unwrap();
+        let users = [ANA, BEN].map(|(user, password)| format!("{user} = {password}\n"));
+        fs::write(conf.join("passwd"), format!("[users]\n{}", users.concat())).unwrap();
+        let anyone = if anyone == "read" { "* = r\n" } else { "" };
+        let rights = format!("[/]\nana = rw\nben = r\n{anyone}");
+        fs::write(conf.join("authz"), rights).unwrap();
+        let server = server::Server::start(&self.repository());
+        // The only place where a password is an argument, and only to prepare the test.
+        let url = format!("svn://127.0.0.1:{}", server.port);
+        let who = ["--username", ANA.0, "--password", ANA.1, "--no-auth-cache"];
+        self.svn(&[&["relocate", &url][..], &who].concat());
+        server
+    }
+
     pub fn write(&self, path: &str, text: &str) {
         fs::write(self.wc.join(path), text).unwrap();
     }
@@ -121,6 +169,12 @@ impl Fixture {
         self.svn(&["checkout", &self.url(), &other.display().to_string()]);
         fs::write(other.join(path), text).unwrap();
         self.svn(&["commit", "-m", "other", &other.display().to_string()]);
+    }
+
+    /// Someone else adds a file.
+    pub fn add_elsewhere(&self, path: &str, text: &str) {
+        fs::write(self.other().join(path), text).unwrap();
+        self.commit_other();
     }
 
     /// Someone else's working copy, up to date.

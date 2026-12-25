@@ -19,7 +19,7 @@ use nsh_core::{
 use super::{
     Client, State, Tab, action, caption, centered,
     commit::{note, words},
-    in_background, main_button, palette,
+    in_background, main_button, palette, prompts,
 };
 use crate::{
     svn::{
@@ -927,7 +927,8 @@ fn title(content: &'static str) -> Text {
 /// What shows beside the list while there is no diff to show.
 pub fn nothing(state: State) -> AnyElement {
     let log = state.log;
-    let failure = |name: &'static str, error: UpdateError, again: Box<dyn Fn()>| {
+    let failure = |name: &'static str, error: UpdateError, again: Rc<dyn Fn()>| {
+        let retry = again.clone();
         centered()
             .child(title(name))
             .child(
@@ -942,7 +943,10 @@ pub fn nothing(state: State) -> AnyElement {
                     .text_center()
                     .max_w(px(520.0)),
             )
-            .child(main_button("Try again", again))
+            .child(main_button("Try again", move || retry()))
+            .children(prompts::other_sign_in(state, error.problem, move || {
+                again()
+            }))
             .into_element()
     };
     if log.revisions.with(|all| !all.is_empty()) {
@@ -951,7 +955,7 @@ pub fn nothing(state: State) -> AnyElement {
             Some(error) => failure(
                 "Ultra SVN can't show this revision",
                 error,
-                Box::new(move || files.refetch()),
+                Rc::new(move || files.refetch()),
             ),
             None if files.loading() => centered()
                 .child(caption("Reading the files…"))
@@ -968,7 +972,7 @@ pub fn nothing(state: State) -> AnyElement {
         Stage::Failed(error) => failure(
             "Ultra SVN can't show the log",
             error,
-            Box::new(move || state.read_log(false)),
+            Rc::new(move || state.read_log(false)),
         ),
         Stage::Stopped => centered()
             .child(caption("Stopped before anything arrived."))

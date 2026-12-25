@@ -19,7 +19,7 @@ use tempfile::TempDir;
 /// Ultra SVN with `fixture` open, and the folder with its settings.
 fn start(fixture: &Fixture) -> (Headless, TempDir) {
     let support = tempfile::tempdir().unwrap();
-    let mut config = EngineConfig::new(ultra_svn::root());
+    let mut config = EngineConfig::new(ultra_svn::root(Some(crate::common::settings())));
     config.support_dir = Some(support.path().to_path_buf());
     config.environment.os = Os::Windows;
     config.viewport = size(px(1200.0), px(900.0));

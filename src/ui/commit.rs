@@ -14,8 +14,8 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::{State, palette};
-use crate::svn::{Change, CommitError, CommitProgress, Committed, Plan, SvnError};
+use super::{State, palette, prompts};
+use crate::svn::{Change, CommitError, CommitProblem, CommitProgress, Committed, Plan, SvnError};
 
 /// How often the progress on screen follows the commit.
 const TICK: Duration = Duration::from_millis(100);
@@ -28,7 +28,7 @@ enum Stage {
     Idle,
     Running(CommitProgress),
     Done(Committed),
-    Failed { title: SharedString, detail: String },
+    Failed(CommitError),
 }
 
 /// What the ticked changes amount to.
@@ -178,24 +178,30 @@ impl State {
 
     fn finish_commit(self, result: Result<Committed, CommitError>) {
         let commit = self.commit;
+        let mut asks = true;
         match result {
             Ok(done) => {
                 commit.message.set(String::new());
                 commit.ticked.set(HashSet::new());
                 commit.stage.set(Stage::Done(done));
             }
-            Err(error) => {
+            Err(mut error) => {
                 // A new folder is one line before it is added, and a line for each
                 // thing in it after.
-                commit.ticked.update(|t| t.extend(error.added));
-                commit.stage.set(Stage::Failed {
-                    title: error.problem.explanation().into(),
-                    detail: error.detail,
-                });
+                let added = std::mem::take(&mut error.added);
+                commit.ticked.update(|t| t.extend(added));
+                // The user just said no, and is not asked again right away.
+                asks = !matches!(
+                    error.problem,
+                    CommitProblem::Authentication | CommitProblem::Certificate
+                );
+                commit.stage.set(Stage::Failed(error));
             }
         }
         self.snapshot.refetch();
-        self.ask_again();
+        if asks {
+            self.ask_again();
+        }
     }
 }
 
@@ -324,7 +330,7 @@ pub fn panel(state: State, hidden: impl Fn() -> usize + Copy + 'static) -> impl 
                 ))
                 .into_element(),
             Stage::Done(done) => outcome(done).into_element(),
-            Stage::Failed { title, detail } => failure(title, detail).into_element(),
+            Stage::Failed(error) => failure(state, error, start).into_element(),
         }))
         .child(
             button()
@@ -447,18 +453,28 @@ fn outcome(done: Committed) -> impl IntoElement {
         .children(warning.map(|warning| words(format!("The commit worked, but: {warning}"))))
 }
 
-fn failure(title: SharedString, detail: String) -> impl IntoElement {
+fn failure(
+    state: State,
+    error: CommitError,
+    again: impl Fn() + Clone + 'static,
+) -> impl IntoElement {
+    let CommitError {
+        problem, detail, ..
+    } = error;
     view()
         .mt_2()
         .gap_1()
         .child(
-            text(title)
+            text(problem.explanation())
                 .test_id("commit-error")
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette::deleted()),
         )
         .children((!detail.is_empty()).then(|| words(detail)))
+        .children(
+            (problem == CommitProblem::Forbidden).then(|| prompts::sign_in_button(state, again)),
+        )
 }
 
 /// Subversion's own words, which can be long.

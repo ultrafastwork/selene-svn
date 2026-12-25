@@ -4,28 +4,45 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs::File,
-    io::{self, BufReader, Read},
+    io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
 };
 
 use super::{
-    Cancel, Change, ChangeKind, CommitError, CommitProgress, Committed, Conflict, Diff, Incoming,
-    IncomingItem, LogPart, LogSource, Resolution, ResolveError, RevertError, Reverted, Revision,
-    Seen, SvnBackend, SvnError, Swap, Touched, TouchedItems, UpdateError, UpdateProgress, Updated,
-    Version, WorkingCopy, commit, conflict, decode, log, names, old_texts::OldTexts, revert,
-    stamp::Stamp, update, xml,
+    Ask, Cancel, Change, ChangeKind, CommitError, CommitProgress, Committed, Conflict, Diff,
+    Incoming, IncomingItem, LogPart, LogSource, Resolution, ResolveError, RevertError, Reverted,
+    Revision, Seen, SvnBackend, SvnError, Swap, Touched, TouchedItems, UpdateError, UpdateProgress,
+    Updated, Version, WorkingCopy,
+    auth::{Access, Auth},
+    commit, conflict, decode, log, names,
+    old_texts::OldTexts,
+    revert,
+    stamp::Stamp,
+    update, xml,
 };
 
-/// The oldest client Ultra SVN runs: the first without CVE-2024-45720 (argument
-/// injection on Windows) and CVE-2024-46901.
-pub const MIN_VERSION: Version = Version(1, 14, 5);
+/// The oldest client Ultra SVN runs. How `svn` takes a password, and which certificate it
+/// accepts, was tried with this one.
+pub const MIN_VERSION: Version = Version(1, 15, 0);
 
 /// Files over this size are not compared.
 pub(super) const MAX_FILE: u64 = 8 * 1024 * 1024;
 
 const PROGRAM: &str = if cfg!(windows) { "svn.exe" } else { "svn" };
+
+/// Where a command gets what it asks for.
+#[derive(Clone, Copy)]
+pub(super) enum Place<'a> {
+    /// The server of the working copy that this folder is in.
+    Copy(&'a Path),
+    /// The working copy, and its server only for what is not kept here.
+    Here(&'a Path),
+    /// The server of the repository with this URL.
+    Repository(&'a str),
+}
 
 /// A started process, with its errors read on a thread of their own.
 pub(super) struct Running {
@@ -38,6 +55,10 @@ pub struct SvnCli {
     program: PathBuf,
     version: Version,
     old_texts: OldTexts,
+    pub(super) auth: Auth,
+    /// A working copy before and after an update that the server refused: nothing else
+    /// changed in it.
+    pub(super) refused: Mutex<Option<(Stamp, Stamp)>>,
 }
 
 impl SvnCli {
@@ -72,6 +93,8 @@ impl SvnCli {
             program,
             version: MIN_VERSION,
             old_texts: OldTexts::default(),
+            auth: Auth::default(),
+            refused: Mutex::default(),
         };
         let text = client.run(["--version", "--quiet"], &Cancel::default(), |out| {
             let mut text = String::new();
@@ -87,19 +110,31 @@ impl SvnCli {
         Ok(client)
     }
 
-    /// Starts `svn` with `args`, in `folder` if there is one.
+    /// Takes the user's Subversion settings and sign-ins from `settings`, if that is
+    /// given, and has `ask` ask the user when a server wants something.
+    pub fn with(mut self, settings: Option<PathBuf>, ask: Option<Arc<dyn Ask>>) -> SvnCli {
+        self.auth = Auth::new(settings, ask);
+        self
+    }
+
+    /// Starts `svn` with `args` and what `access` adds, in `folder` if there is one.
     pub(super) fn start(
         &self,
+        access: &Access,
         folder: Option<&Path>,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     ) -> Result<Running, SvnError> {
         let mut command = Command::new(&self.program);
         command
             .args(args)
+            .args(access.args())
             // Messages in English, so errors can be recognized.
             .env("LC_ALL", "C")
             .env("LANGUAGE", "C")
-            .stdin(Stdio::null())
+            .stdin(match access.password() {
+                Some(_) => Stdio::piped(),
+                None => Stdio::null(),
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(folder) = folder {
@@ -110,6 +145,11 @@ impl SvnCli {
         let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
             return Err(SvnError::Io("no output pipes".to_owned()));
         };
+        if let (Some(password), Some(mut input)) = (access.password(), child.stdin.take()) {
+            // It is far smaller than the pipe, so this never waits. A process that is gone
+            // already says why itself.
+            let _ = input.write_all(password.bytes());
+        }
         // Read beside stdout, so neither pipe fills up and blocks the process.
         let errors = thread::spawn(move || {
             let mut text = Vec::new();
@@ -143,6 +183,96 @@ impl SvnCli {
         cancel: &Cancel,
         read: impl FnOnce(&mut dyn Read) -> Result<T, SvnError>,
     ) -> Result<T, SvnError> {
+        self.run_as(&self.auth.local(), folder, args, cancel, read)
+    }
+
+    /// Runs `svn` for something that `place` has. When the server refuses it, the user
+    /// may sign in, and it runs again: `read` then begins again too.
+    pub(super) fn ask<T>(
+        &self,
+        place: Place,
+        folder: Option<&Path>,
+        args: &[impl AsRef<OsStr>],
+        cancel: &Cancel,
+        mut read: impl FnMut(&mut dyn Read) -> Result<T, SvnError>,
+    ) -> Result<T, SvnError> {
+        let mut place = place;
+        loop {
+            let access = self.access(place, cancel)?;
+            match self.run_as(&access, folder, args, cancel, &mut read) {
+                Ok(done) => {
+                    self.auth.accepted(&access);
+                    return Ok(done);
+                }
+                Err(error) => match place {
+                    // It has not used the sign-in that there may be.
+                    Place::Here(root) if self.auth.has_any() && Auth::is_refusal(&error) => {
+                        place = Place::Copy(root);
+                    }
+                    _ => self.settle(place, access, error, cancel)?,
+                },
+            }
+        }
+    }
+
+    /// What a command that asks `place` goes with.
+    pub(super) fn access(&self, place: Place, cancel: &Cancel) -> Result<Access, SvnError> {
+        Ok(match place {
+            // Without a sign-in there is nothing to look up.
+            Place::Copy(root) if self.auth.has_any() => {
+                self.auth.access(Some(self.repository(root, cancel)?))
+            }
+            Place::Copy(_) | Place::Here(_) => self.auth.access(None),
+            Place::Repository(url) => self.auth.access(Some(url.to_owned())),
+        })
+    }
+
+    /// A command with `access` ended with `error`. `Ok` is that it can run again.
+    pub(super) fn settle(
+        &self,
+        place: Place,
+        mut access: Access,
+        error: SvnError,
+        cancel: &Cancel,
+    ) -> Result<(), SvnError> {
+        if !Auth::is_refusal(&error) {
+            return Err(error);
+        }
+        if let Place::Copy(root) | Place::Here(root) = place {
+            access.set_repository(self.repository(root, cancel)?);
+        }
+        self.auth.settle(&access, error, cancel)
+    }
+
+    /// The URL of the repository that the working copy of `folder` is from.
+    fn repository(&self, folder: &Path, cancel: &Cancel) -> Result<String, SvnError> {
+        if let Some(known) = self.auth.repository(folder) {
+            return Ok(known);
+        }
+        // Before it is read, so a change in between is seen.
+        let stamp = Stamp::of(folder);
+        let args = [
+            "info",
+            "--non-interactive",
+            "--no-newline",
+            "--show-item",
+            "repos-root-url",
+            ".",
+        ];
+        let url = self.run_in(Some(folder), args, cancel, read_limited)?;
+        let url = names::decode(&url).trim().to_owned();
+        self.auth.found_repository(folder, stamp, &url);
+        Ok(url)
+    }
+
+    pub(super) fn run_as<T>(
+        &self,
+        access: &Access,
+        folder: Option<&Path>,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        cancel: &Cancel,
+        read: impl FnOnce(&mut dyn Read) -> Result<T, SvnError>,
+    ) -> Result<T, SvnError> {
         if cancel.is_cancelled() {
             return Err(SvnError::Cancelled);
         }
@@ -150,7 +280,7 @@ impl SvnCli {
             child,
             mut stdout,
             errors,
-        } = self.start(folder, args)?;
+        } = self.start(access, folder, args)?;
         let id = cancel.attach(child);
 
         let result = read(&mut stdout);
@@ -194,7 +324,8 @@ impl SvnCli {
             OsStr::new("BASE"),
             &target(root, path),
         ];
-        let text = self.run_in(Some(root), args, cancel, read_limited)?;
+        // A working copy can be without these texts, and then `svn` asks the server.
+        let text = self.ask(Place::Here(root), Some(root), &args, cancel, read_limited)?;
         if let Some(stamp) = stamp {
             self.old_texts.keep(file, stamp, &text);
         }
@@ -217,12 +348,17 @@ impl SvnCli {
             // Unlike the other commands, `diff` takes a local path as it is.
             path.as_os_str(),
         ];
-        self.property_diff(Some(root), &what, cancel)
+        let place = match revision {
+            Some(_) => Place::Copy(root),
+            None => Place::Here(root),
+        };
+        self.property_diff(place, Some(root), &what, cancel)
     }
 
     /// How the properties of one item differ between the two sides that `what` names.
     pub(super) fn property_diff(
         &self,
+        place: Place,
         folder: Option<&Path>,
         what: &[&OsStr],
         cancel: &Cancel,
@@ -237,7 +373,8 @@ impl SvnCli {
             "empty",
         ];
         let args = args.iter().map(OsStr::new).chain(what.iter().copied());
-        let bytes = self.run_in(folder, args, cancel, read_limited)?;
+        let args: Vec<&OsStr> = args.collect();
+        let bytes = self.ask(place, folder, &args, cancel, read_limited)?;
         let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
         // The changes come after a header of absolute paths and a ruler.
         let changes = text
@@ -451,6 +588,11 @@ impl SvnBackend for SvnCli {
         revert::revert_lines(self, root, change, shown, swaps, kept)
     }
 
+    fn sign_in(&self, root: &Path, cancel: &Cancel) -> Result<bool, SvnError> {
+        let repository = self.repository(root, cancel)?;
+        self.auth.sign_in_again(repository, cancel)
+    }
+
     fn undo(&self, root: &Path, reverted: &Reverted) -> Result<(), RevertError> {
         revert::undo(self, root, reverted)
     }
@@ -494,7 +636,8 @@ pub(super) fn target(root: &Path, path: &str) -> OsString {
     target.push("@");
     target
 }
-fn failure(errors: &str) -> SvnError {
+
+pub(super) fn failure(errors: &str) -> SvnError {
     let message = errors
         .lines()
         .map(|line| line.trim().trim_start_matches("svn: "))

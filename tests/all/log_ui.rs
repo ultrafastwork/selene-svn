@@ -12,7 +12,7 @@ use nsh_engine::EngineConfig;
 use nsh_testing::Headless;
 
 fn open(folder: &Path) -> Headless {
-    let mut config = EngineConfig::new(ultra_svn::root());
+    let mut config = EngineConfig::new(ultra_svn::root(Some(crate::common::settings())));
     config.support_dir = None;
     config.environment.os = Os::Windows;
     config.viewport = size(px(1200.0), px(780.0));

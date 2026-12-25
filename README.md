@@ -6,6 +6,8 @@ It opens a working copy, lists the local changes, shows their diffs and commits 
 
 ![A diff in Ultra SVN, with the list of changes beside it](docs/changes.png)
 
+![Signing in to a server in Ultra SVN, with Remember me ticked](docs/sign-in.png)
+
 ![The log in Ultra SVN: revisions at the left with their files below them, and the message and diff beside them](docs/log.png)
 
 ![After reverting two lines in Ultra SVN: a strip above the diff offers Undo](docs/revert.png)
@@ -15,11 +17,11 @@ It opens a working copy, lists the local changes, shows their diffs and commits 
 ## Requirements
 
 - Rust 1.100 or later, with the Visual Studio C++ build tools
-- The `svn` command-line client, 1.14.5 or later (1.15 recommended)
+- The `svn` command-line client, 1.15 or later
 
 TortoiseSVN's installer includes `svn.exe`, but leaves it out by default. Run the installer again, choose **Modify**, and turn on **command line client tools**.
 
-Ultra SVN uses the newest client it finds on `PATH` or in the TortoiseSVN and SlikSVN folders. Set `ULTRA_SVN` to use a specific one. It refuses clients older than 1.14.5, which have known vulnerabilities.
+Ultra SVN uses the newest client it finds on `PATH` or in the TortoiseSVN and SlikSVN folders. Set `ULTRA_SVN` to use a specific one. It refuses clients older than 1.15, because signing in is only tested with that version.
 
 ## Run
 
@@ -90,8 +92,21 @@ Pick a file marked **C** in **Changes**. Your version and theirs show beside eac
 Conflicts in properties, and those of moved or deleted items, still need TortoiseSVN or `svn`. Ultra SVN says which kind it is.
 
 ## Sign in
-Ultra SVN has no login dialog. It uses the credentials Subversion has saved, so if a server asks for a login, sign in once with TortoiseSVN or `svn` first.
 
+Ultra SVN uses the sign-ins Subversion has saved, also those from TortoiseSVN. When a server wants another one, a dialog asks for it and says which server and realm it is. Then what you were doing goes on, with your message, ticks and choices as they were.
+
+- With **Remember me**, Subversion saves the password, encrypted by Windows. Other Subversion programs use it too. Without it, you stay signed in until Ultra SVN closes.
+- Your Subversion settings count. With `store-passwords = no`, for example, **Remember me** is off. Ultra SVN never lets Subversion save a password as plain text.
+- **Cancel** or Escape leaves everything as it was.
+- If your account isn't allowed to do something, Ultra SVN says so and offers **Sign in as someone else**.
+- Several requests that need the same sign-in ask once.
+- A commit is sent again after a sign-in only if the server refused it before anything was committed.
+- The password goes to `svn` through a pipe. It is never in a command line, an environment variable, a log or a file of Ultra SVN.
+
+If a server's certificate can't be verified, Ultra SVN shows who it is for, who issued it, its dates, its fingerprints and what is wrong with it.
+
+- **Trust once** lasts until Ultra SVN closes. **Always trust** is saved in Subversion's own folder, so other Subversion programs trust it too.
+- Both are only for that certificate with those problems. If either changes, Ultra SVN asks again, and warns if you had trusted another certificate before.
 ## File names
 
 `svn.exe` reads file names in the Windows code page. Ultra SVN works around this for files that exist, but it can't commit a deleted or missing file whose name has characters outside that code page. It says so and changes nothing. Turning on **Use Unicode UTF-8 for worldwide language support** in Windows' region settings should remove the limit.
@@ -102,7 +117,7 @@ Ultra SVN has no login dialog. It uses the credentials Subversion has saved, so 
 cargo test
 ```
 
-The tests make real repositories, so they need `svn.exe` and Subversion's other programs from the same folder. Some start a server that only this computer can reach.
+The tests make real repositories, so they need `svn.exe` and Subversion's other programs from the same folder. Some start a server that only this computer can reach. They use Subversion settings of their own, so your saved sign-ins are never touched. To try the app that way, set `ULTRA_SVN_CONFIG_DIR` to an empty folder.
 
 They are all in one program, `tests/all`, because each program would hold its own copy of NSH. Put new tests there too. To run one file of them:
 
@@ -159,6 +174,10 @@ Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default fea
 | `src/svn/log.rs` | The revisions of an item, what each changed, and those diffs |
 | `src/svn/conflict.rs` | Reading a conflict, and resolving it without losing either version |
 | `src/svn/revert.rs` | Reverting items and lines, and undoing that |
+| `src/svn/auth.rs` | Signing in and trusting servers: when to ask, and going on after it |
+| `src/svn/store.rs` | Subversion's saved sign-ins and trusted certificates |
+| `src/svn/probe.rs` | Reading a server's realm and certificate |
+| `src/svn/secret.rs` | A password in memory, cleared after use |
 | `src/svn/files.rs` | Keeping and replacing files so that nothing is lost |
 | `src/svn/old_texts.rs` | The old texts read last, kept in memory for the next diff |
 | `src/svn/stamp.rs` | Whether a working copy changed since it was read |
@@ -166,9 +185,9 @@ Keep `default-features = false` on `nsh-engine` in `Cargo.toml`. Its default fea
 | `src/merge.rs` | The result of a conflict while you choose and type |
 | `src/lines.rs` | Which old line stands beside which new one, for reverting single lines |
 | `src/when.rs` | Dates in Windows' format and time zone |
-| `src/ui/` | The window, the lists of local and incoming changes, the log, the commit panel, the diff, reverting and the conflict view |
+| `src/ui/` | The window, the lists of local and incoming changes, the log, the commit panel, the diff, reverting, the conflict view and the sign-in and certificate dialogs |
 | `src/recent.rs` | The folder to open at the start, kept in `%APPDATA%\app.ultra.svn` |
-| `tests/` | The backend, committing, updating, the log, resolving, reverting and the UI, all against real working copies |
+| `tests/` | The backend, committing, updating, the log, resolving, reverting, signing in, certificates and the UI, all against real working copies |
 | `benches/budget/` | The performance budget, measured on real windows |
 
 ## License

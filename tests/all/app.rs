@@ -22,7 +22,7 @@ fn start_in(support: &Path) -> Headless {
 }
 
 fn start_with(support: Option<&Path>) -> Headless {
-    let mut config = EngineConfig::new(ultra_svn::root());
+    let mut config = EngineConfig::new(ultra_svn::root(Some(crate::common::settings())));
     config.support_dir = support.map(Path::to_path_buf);
     // With real windows, as on the desktop.
     config.environment.os = Os::Windows;

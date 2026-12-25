@@ -3,15 +3,10 @@
 use std::{cell::Cell, fs, thread};
 
 use crate::common::server::Server;
-use crate::common::{Fixture, svn_program};
+use crate::common::{Fixture, client};
 use ultra_svn::svn::{
-    Cancel, ChangeKind, Diff, Incoming, Meets, SvnBackend, SvnCli, UpdateError, UpdateProblem,
-    Updated,
+    Cancel, ChangeKind, Diff, Incoming, Meets, SvnBackend, UpdateError, UpdateProblem, Updated,
 };
-
-fn client() -> SvnCli {
-    SvnCli::at(svn_program()).unwrap()
-}
 
 fn ask(fixture: &Fixture) -> Incoming {
     client().incoming(&fixture.wc, &Cancel::default()).unwrap()

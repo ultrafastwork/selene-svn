@@ -1,6 +1,7 @@
 //! Subversion access. The UI only knows [`SvnBackend`]; [`SvnCli`] implements
 //! it by running the official `svn` client.
 
+mod auth;
 mod cancel;
 mod cli;
 mod commit;
@@ -11,8 +12,11 @@ mod log;
 mod names;
 mod old_texts;
 mod plan;
+mod probe;
 mod revert;
+mod secret;
 mod stamp;
+mod store;
 mod update;
 mod xml;
 
@@ -21,6 +25,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use auth::{
+    Ask, Before, CertificateProblem, CertificateQuestion, Question, Reply, SignInQuestion, Why,
+};
 pub use cancel::{Cancel, CancelOnDrop};
 pub use cli::{MIN_VERSION, SvnCli};
 pub use commit::{CommitError, CommitProblem, CommitProgress, Committed};
@@ -30,7 +37,9 @@ pub use conflict::{
 };
 pub use log::{LogPart, LogSource, Revision, Touched, TouchedItems};
 pub use plan::{Plan, find, is_in};
+pub use probe::Certificate;
 pub use revert::{RevertError, RevertProblem, Reverted, Seen, Swap, covered};
+pub use secret::Secret;
 pub use update::{
     Incoming, IncomingItem, Meets, UpdateError, UpdateProblem, UpdateProgress, Updated,
 };
@@ -159,6 +168,9 @@ pub trait SvnBackend: Send + Sync {
         swaps: &[Swap],
         kept: &Path,
     ) -> Result<Reverted, RevertError>;
+    /// Asks the user for another sign-in for the server of `root`. It gives whether there
+    /// is one.
+    fn sign_in(&self, root: &Path, cancel: &Cancel) -> Result<bool, SvnError>;
     /// Brings back what was `reverted`, unless it changed after that.
     fn undo(&self, root: &Path, reverted: &Reverted) -> Result<(), RevertError>;
 }
@@ -330,7 +342,7 @@ impl fmt::Display for SvnError {
             ),
             SvnError::ClientTooOld(found) => write!(
                 f,
-                "Subversion {found} has known security problems. Install {MIN_VERSION} or later."
+                "Subversion {found} is too old for Ultra SVN. Install {MIN_VERSION} or later, such as the newest TortoiseSVN with its \"command line client tools\"."
             ),
             SvnError::NotAWorkingCopy(path) => {
                 write!(f, "{} is not a Subversion working copy.", path.display())

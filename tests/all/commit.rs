@@ -2,15 +2,11 @@
 
 use std::{cell::RefCell, fs, net::TcpListener, process::Command, thread, time::Duration};
 
-use crate::common::{Fixture, svn_program};
+use crate::common::{Fixture, client, svn_program};
 use ultra_svn::svn::{
     Cancel, Change, ChangeKind, CommitError, CommitProblem, CommitProgress, Committed, Diff,
-    SvnBackend, SvnCli,
+    SvnBackend,
 };
-
-fn client() -> SvnCli {
-    SvnCli::at(svn_program()).unwrap()
-}
 
 fn status(fixture: &Fixture) -> Vec<Change> {
     client().status(&fixture.wc, &Cancel::default()).unwrap()

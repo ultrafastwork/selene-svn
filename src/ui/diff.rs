@@ -6,12 +6,15 @@ use nsh_base::{
 use nsh_core::{EllipsizeMode, PointerEvents, element::ComponentRef, prelude::*};
 
 use super::{
-    State, Tab, caption, centered, in_background, incoming, log, palette, resolve, revert, segment,
-    segments,
+    State, Tab, caption, centered, in_background, incoming, log, main_button, palette, prompts,
+    resolve, revert, segment, segments,
 };
 use crate::{
     lines,
-    svn::{Change, ChangeKind, Diff, IncomingItem, LogSource, Seen, SvnError, Swap, Touched},
+    svn::{
+        Change, ChangeKind, Diff, IncomingItem, LogSource, Seen, SvnError, Swap, Touched,
+        UpdateError,
+    },
 };
 
 /// A header at least this wide has room for longer words.
@@ -112,6 +115,8 @@ enum Body {
     Text(Tab, String),
     Properties(SharedString),
     Notice(SharedString),
+    /// Why it couldn't be read.
+    Failed(UpdateError),
 }
 
 #[derive(Clone)]
@@ -183,7 +188,10 @@ pub fn panel(state: State) -> impl IntoElement {
     });
     let body = computed(move || {
         if let Some(error) = loaded.error() {
-            return Body::Notice(error.to_string().into());
+            return match error {
+                SvnError::Failed(_) => Body::Failed(error.into()),
+                error => Body::Notice(error.to_string().into()),
+            };
         }
         match loaded.get() {
             None => Body::Notice("Loading…".into()),
@@ -204,6 +212,7 @@ pub fn panel(state: State) -> impl IntoElement {
                 Body::Text(tab, path) => untracked(|| texts(state, loaded, layout, tab, path)),
                 Body::Properties(changes) => properties(changes),
                 Body::Notice(notice) => message(notice),
+                Body::Failed(error) => failure(state, loaded, error),
             }))
     };
     let nothing = move || {
@@ -379,6 +388,27 @@ fn lines_button(
         .justify_end()
         .pointer_events(PointerEvents::BoxNone)
         .child(revert::in_text(state, &change, both, swaps, false))
+        .into_element()
+}
+
+fn failure(state: State, loaded: Resource<Loaded, SvnError>, error: UpdateError) -> AnyElement {
+    centered()
+        .child(
+            caption(error.problem.explanation())
+                .test_id("diff-error")
+                .text_center()
+                .max_w(px(520.0)),
+        )
+        .child(
+            caption(error.detail)
+                .text_xs()
+                .text_center()
+                .max_w(px(520.0)),
+        )
+        .child(main_button("Try again", move || loaded.refetch()))
+        .children(prompts::other_sign_in(state, error.problem, move || {
+            loaded.refetch();
+        }))
         .into_element()
 }
 

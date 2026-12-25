@@ -6,6 +6,7 @@ mod diff;
 mod incoming;
 mod log;
 mod palette;
+mod prompts;
 mod resolve;
 mod revert;
 
@@ -29,6 +30,7 @@ use crate::{
 use commit::Commit;
 use incoming::Update;
 use log::Log;
+use prompts::Prompts;
 use resolve::Resolve;
 use revert::Reverts;
 
@@ -68,6 +70,7 @@ struct State {
     log_loaded: log::Loaded,
     resolve: Resolve,
     reverts: Reverts,
+    prompts: Prompts,
     window: Stored<WindowRef>,
 }
 
@@ -79,10 +82,18 @@ impl State {
         resolve: Resolve,
         reverts: Reverts,
         window: WindowRef,
+        settings: Option<PathBuf>,
     ) -> State {
+        let prompts = Prompts::new();
         let client = resource(
             || Some(()),
-            |(), _| in_background(|_| Ok(Arc::new(SvnCli::discover()?) as Client)),
+            move |(), _| {
+                let (settings, ask) = (settings.clone(), prompts.asker());
+                in_background(move |_| {
+                    let client = SvnCli::discover()?.with(settings, Some(ask));
+                    Ok(Arc::new(client) as Client)
+                })
+            },
         );
         let folder = signal(recent::first_folder());
         let chosen = stored(None);
@@ -123,6 +134,7 @@ impl State {
             log_loaded: log::load(log, client, tab),
             resolve,
             reverts,
+            prompts,
             window: stored(window),
         }
     }
@@ -214,9 +226,17 @@ enum Page {
     Changes,
 }
 
+/// The props of [`App`].
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct AppProps {
+    /// The folder with Subversion's settings, if it is not the user's.
+    #[prop(default)]
+    pub settings: Prop<Option<SharedString>>,
+}
+
 /// The application's root component.
 #[component]
-pub fn App() -> impl IntoElement {
+pub fn App(props: AppProps) -> impl IntoElement {
     let mut bar = TitleBarOptions::default();
     bar.style = TitleBarStyle::Hidden;
     bar.height = Some(px(48.0));
@@ -247,7 +267,9 @@ pub fn App() -> impl IntoElement {
         })
         .content(move || {
             let window = current_window();
-            let state = State::new(commit, update, log, resolve, reverts, window);
+            let settings = props.settings.get_untracked();
+            let settings = settings.map(|folder| PathBuf::from(folder.as_str()));
+            let state = State::new(commit, update, log, resolve, reverts, window, settings);
             state.window.with(|window| {
                 window.on_close_press(move |_| {
                     commit.close_pressed();
@@ -282,6 +304,7 @@ pub fn App() -> impl IntoElement {
                     Page::Problem(message) => problem(state, message).into_element(),
                     Page::Changes => workspace(state).into_element(),
                 }))
+                .child(prompts::layer(state))
         })
 }
 
@@ -436,10 +459,18 @@ fn action(
     main: bool,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
-    let (fill, color) = if main {
-        (palette::accent(), palette::on_accent())
+    let (fill, color, focused) = if main {
+        (
+            palette::accent(),
+            palette::on_accent(),
+            palette::foreground(),
+        )
     } else {
-        (palette::background(), palette::foreground())
+        (
+            palette::background(),
+            palette::foreground(),
+            palette::accent(),
+        )
     };
     button()
         .on_press(on_press)
@@ -451,6 +482,7 @@ fn action(
         .border_1()
         .border_color(if main { fill } else { palette::border() })
         .bg(fill)
+        .focus_visible(move |s| s.border_color(focused))
         .hover(|s| s.opacity(0.9))
         .active(|s| s.opacity(0.75))
         .disabled_style(|s| s.opacity(0.45))

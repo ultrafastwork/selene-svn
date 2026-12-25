@@ -12,7 +12,7 @@ use nsh_testing::{DialogAnswer, Headless};
 
 /// Starts Ultra SVN with its settings in `support`, and opens `fixture`.
 fn start(fixture: &Fixture, support: Option<&Path>) -> Headless {
-    let mut config = EngineConfig::new(ultra_svn::root());
+    let mut config = EngineConfig::new(ultra_svn::root(Some(crate::common::settings())));
     config.support_dir = support.map(Path::to_path_buf);
     config.environment.os = Os::Windows;
     config.viewport = size(px(1200.0), px(900.0));

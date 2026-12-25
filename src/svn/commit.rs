@@ -11,8 +11,8 @@ use std::{
 use tempfile::NamedTempFile;
 
 use super::{
-    Cancel, Change, ChangeKind, Plan, SvnBackend, SvnError,
-    cli::{Running, SvnCli},
+    Cancel, Change, ChangeKind, Plan, SvnBackend, SvnError, auth,
+    cli::{Place, Running, SvnCli, failure},
     names,
     plan::{find, is_in},
 };
@@ -43,6 +43,10 @@ pub struct Committed {
 pub enum CommitProblem {
     OutOfDate,
     Authentication,
+    /// The server knows the user, who may not do this.
+    Forbidden,
+    /// The server's certificate can't be verified.
+    Certificate,
     /// The working copy is locked by another operation, or by one that was cut off.
     WorkingCopyLocked,
     /// Somebody else holds a lock on a file.
@@ -67,7 +71,13 @@ impl CommitProblem {
                 "Someone committed a newer version first. Update the working copy, then commit again."
             }
             CommitProblem::Authentication => {
-                "The server didn't accept your sign-in, or none is saved. Sign in once with TortoiseSVN or svn, let it save the password, then commit again."
+                "The server asks for a sign-in, and it got none that it accepts. Commit again to sign in."
+            }
+            CommitProblem::Forbidden => {
+                "You are not allowed to commit here. Ask whoever runs the server for access, or sign in as someone else."
+            }
+            CommitProblem::Certificate => {
+                "The server's certificate can't be verified, and you haven't trusted it. Commit again to look at it."
             }
             CommitProblem::WorkingCopyLocked => {
                 "The working copy is locked. If no other Subversion program is using it, run a cleanup, then commit again."
@@ -104,8 +114,12 @@ impl CommitProblem {
             CommitProblem::FileLocked
         } else if has(&["E155011", "E160024", "E160028", "E170004"]) {
             CommitProblem::OutOfDate
-        } else if has(&["E170001", "E175013", "E215004"]) {
+        } else if auth::is_certificate(text) {
+            CommitProblem::Certificate
+        } else if auth::needs_sign_in(text) {
             CommitProblem::Authentication
+        } else if auth::is_forbidden(text) {
+            CommitProblem::Forbidden
         } else if has(&["E155004", "E155037", "E200030", "E200033"]) {
             CommitProblem::WorkingCopyLocked
         } else if has(&[
@@ -201,7 +215,7 @@ pub(super) fn commit(
 ) -> Result<Committed, CommitError> {
     progress(CommitProgress::Preparing);
     let changes = svn.status(root, &Cancel::default())?;
-    check_unchanged(&changes, ticked)?;
+    check_unchanged(&changes, ticked.iter())?;
     let paths: HashSet<&str> = ticked.iter().map(|c| c.path.as_str()).collect();
     let plan = Plan::new(&changes, |c| paths.contains(c.path.as_str()));
     let of = |items: &[usize]| -> Vec<&Change> { items.iter().map(|at| &changes[*at]).collect() };
@@ -254,7 +268,10 @@ pub(super) fn commit(
 
 /// Refuses to commit what the user has not seen: a file ticked as modified that
 /// has since gone missing would be deleted from the repository.
-fn check_unchanged(changes: &[Change], ticked: &[Change]) -> Result<(), CommitError> {
+fn check_unchanged<'a>(
+    changes: &[Change],
+    ticked: impl Iterator<Item = &'a Change>,
+) -> Result<(), CommitError> {
     use ChangeKind::{Modified, Properties};
     for was in ticked {
         let Some(now) = find(changes, &was.path).map(|at| &changes[at]) else {
@@ -318,7 +335,8 @@ fn schedule(
     Ok(())
 }
 
-/// Runs `svn commit` on `items`, and waits for it whatever happens.
+/// Runs `svn commit` on `items`, and waits for it whatever happens. It runs again only
+/// after the server refused to begin, for want of a sign-in or a trusted certificate.
 fn send(
     svn: &SvnCli,
     root: &Path,
@@ -345,26 +363,48 @@ fn send(
         OsStr::new("--targets"),
         list_path.as_os_str(),
     ];
-    let Running {
-        mut child,
-        stdout,
-        errors,
-    } = svn.start(Some(root), args)?;
-    let mut output = Output::new(total);
-    let mut stdout = BufReader::new(stdout);
-    // The end of the output, or an error reading it, does not say how the commit
-    // went. `wait` does.
-    while let Ok(bytes) = stdout.fill_buf()
-        && !bytes.is_empty()
-    {
-        let length = bytes.len();
-        output.read(bytes, progress);
-        stdout.consume(length);
+    let never = Cancel::default();
+    loop {
+        let access = svn.access(Place::Copy(root), &never)?;
+        let Running {
+            mut child,
+            stdout,
+            errors,
+        } = svn.start(&access, Some(root), args)?;
+        let mut output = Output::new(total);
+        let mut stdout = BufReader::new(stdout);
+        // The end of the output, or an error reading it, does not say how the commit
+        // went. `wait` does.
+        while let Ok(bytes) = stdout.fill_buf()
+            && !bytes.is_empty()
+        {
+            let length = bytes.len();
+            output.read(bytes, progress);
+            stdout.consume(length);
+        }
+        drop(stdout);
+        let success = child.wait().is_ok_and(|status| status.success());
+        let errors = errors.join().unwrap_or_default();
+        let has_begun = output.finishing;
+        let failed = match output.finish(success, &errors) {
+            Ok(done) => {
+                svn.auth.accepted(&access);
+                return Ok(done);
+            }
+            Err(failed) => failed,
+        };
+        let is_refused = matches!(
+            failed.problem,
+            CommitProblem::Authentication | CommitProblem::Certificate
+        );
+        if has_begun || !is_refused {
+            return Err(failed);
+        }
+        progress(CommitProgress::Preparing);
+        svn.settle(Place::Copy(root), access, failure(&errors), &never)?;
+        // The user may have taken a while.
+        check_unchanged(&svn.status(root, &never)?, items.iter().copied())?;
     }
-    drop(stdout);
-    let success = child.wait().is_ok_and(|status| status.success());
-    let errors = errors.join().unwrap_or_default();
-    output.finish(success, &errors)
 }
 
 /// `svn commit`'s output, read as it comes.
@@ -457,7 +497,11 @@ impl Output {
             });
         }
         let problem = match CommitProblem::of(&clean) {
-            CommitProblem::Network if self.finishing => CommitProblem::Unknown,
+            CommitProblem::Network | CommitProblem::Authentication | CommitProblem::Certificate
+                if self.finishing =>
+            {
+                CommitProblem::Unknown
+            }
             _ if clean.is_empty() => CommitProblem::Unknown,
             problem => problem,
         };

@@ -14,8 +14,10 @@ fn main() -> impl std::process::Termination {
     if let Some(folder) = std::env::args_os().nth(1) {
         ultra_svn::recent::open_at_start(folder.into());
     }
+    // For trying things out without the user's own settings and sign-ins.
+    let settings = std::env::var_os("ULTRA_SVN_CONFIG_DIR").map(Into::into);
     platform::run_app(
-        platform::AppSource::Rust(ultra_svn::root()),
+        platform::AppSource::Rust(ultra_svn::root(settings)),
         platform::AppOptions {
             title: "Ultra SVN".to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]

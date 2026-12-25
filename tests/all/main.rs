@@ -6,6 +6,8 @@
 mod common;
 
 mod app;
+mod auth;
+mod auth_ui;
 mod backend;
 mod commit;
 mod conflict;
@@ -14,4 +16,5 @@ mod log_ui;
 mod resolve;
 mod revert;
 mod revert_ui;
+mod trust;
 mod update;

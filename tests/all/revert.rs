@@ -7,15 +7,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::common::{Fixture, svn_program};
+use crate::common::{Fixture, client};
 use ultra_svn::svn::{
-    Cancel, Change, ChangeKind, Diff, RevertError, RevertProblem, Reverted, Seen, SvnBackend,
-    SvnCli, Swap, covered, find,
+    Cancel, Change, ChangeKind, Diff, RevertError, RevertProblem, Reverted, Seen, SvnBackend, Swap,
+    covered, find,
 };
-
-fn client() -> SvnCli {
-    SvnCli::at(svn_program()).unwrap()
-}
 
 fn kept(fixture: &Fixture) -> PathBuf {
     fixture.repository().with_file_name("kept")

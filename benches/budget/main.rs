@@ -143,6 +143,7 @@ mod budget {
     /// What Subversion itself takes, without a window.
     fn subversion(copies: &Copies, folder: &str, label: &str, changes: usize) -> io::Result<()> {
         let svn = SvnCli::at(svn_program()).map_err(io::Error::other)?;
+        let svn = svn.with(Some(copies.path(SETTINGS).join("Subversion")), None);
         let folder = copies.path(folder);
         let check = || {
             let start = Instant::now();
@@ -236,6 +237,10 @@ mod budget {
             Command::new(program())
                 .env("APPDATA", copies.path(SETTINGS))
                 .env("ULTRA_SVN", svn_program())
+                .env(
+                    "ULTRA_SVN_CONFIG_DIR",
+                    copies.path(SETTINGS).join("Subversion"),
+                )
                 .env("NSH_FPS", "0")
                 .env("RUST_LOG", "warn"),
         )
@@ -332,6 +337,10 @@ mod budget {
             Command::new(program())
                 .env("APPDATA", copies.path(SETTINGS))
                 .env("ULTRA_SVN", svn_program())
+                .env(
+                    "ULTRA_SVN_CONFIG_DIR",
+                    copies.path(SETTINGS).join("Subversion"),
+                )
                 .env("NSH_FPS", "hidden")
                 .env("RUST_LOG", "nsh::fps=info"),
         )?;

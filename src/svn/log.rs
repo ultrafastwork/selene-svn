@@ -11,7 +11,7 @@ use std::{
 
 use super::{
     Cancel, ChangeKind, Diff, SvnError, UpdateError,
-    cli::{SvnCli, read_limited, target},
+    cli::{Place, SvnCli, read_limited, target},
     update::encode,
     xml,
 };
@@ -183,6 +183,7 @@ pub(super) fn log(
     cancel: &Cancel,
     found: &mut dyn FnMut(Revision),
 ) -> Result<LogPart, UpdateError> {
+    let place = Place::Repository(&source.root);
     let from = |start: &str, found: &mut dyn FnMut(Revision)| {
         // One more says whether there are more. The one before is asked for again: the
         // item may not have existed in the revision below it, and that is an error.
@@ -200,16 +201,19 @@ pub(super) fn log(
             &most,
             &url,
         ];
-        let mut count = 0;
-        svn.run_in(None, args, cancel, |out| {
+        let mut given = skip;
+        svn.ask(place, None, &args, cancel, |out| {
+            let mut count = 0;
             xml::log(BufReader::new(out), &mut |revision| {
                 count += 1;
-                if count > skip && count <= skip + limit {
+                // Asked again after a sign-in, it gives none of them twice.
+                if count > given && count <= skip + limit {
+                    given = count;
                     found(revision);
                 }
-            })
-        })?;
-        Ok::<_, SvnError>(count > skip + limit)
+            })?;
+            Ok(count > skip + limit)
+        })
     };
     if let Some(after) = after {
         let more = from(&after.to_string(), found)?;
@@ -248,7 +252,8 @@ pub(super) fn touched(
         &number,
         &url,
     ];
-    let mut items = svn.run_in(None, args, cancel, |out| {
+    let place = Place::Repository(&source.root);
+    let mut items = svn.ask(place, None, &args, cancel, |out| {
         xml::touched(BufReader::with_capacity(64 * 1024, out))
     })?;
     trace(&mut items, revision);
@@ -265,7 +270,9 @@ pub(super) fn touched(
                 &number,
                 &url,
             ];
-            let places = svn.run_in(None, args, cancel, |out| xml::places(BufReader::new(out)))?;
+            let places = svn.ask(place, None, &args, cancel, |out| {
+                xml::places(BufReader::new(out))
+            })?;
             places.last().and_then(|place| {
                 let path = place.url.strip_prefix(&place.root).unwrap_or_default();
                 nearest(&items, &decode(path.trim_matches('/')))
@@ -325,6 +332,7 @@ pub(super) fn diff(
     touched: &Touched,
     cancel: &Cancel,
 ) -> Result<Diff, SvnError> {
+    let place = Place::Repository(&source.root);
     let new = url(&source.root, &touched.path, revision);
     let old = touched
         .old
@@ -340,7 +348,7 @@ pub(super) fn diff(
             "--new".as_ref(),
             OsStr::new(&new),
         ];
-        return svn.property_diff(None, &args, cancel);
+        return svn.property_diff(place, None, &args, cancel);
     }
     if touched.folder {
         let how = match touched {
@@ -355,7 +363,7 @@ pub(super) fn diff(
         Some(url) => {
             // The keywords would differ in every revision.
             let args = ["cat", "--non-interactive", "--ignore-keywords", url];
-            svn.run_in(None, args, cancel, read_limited)
+            svn.ask(place, None, &args, cancel, read_limited)
         }
     };
     let new = (kind != ChangeKind::Deleted).then_some(new);

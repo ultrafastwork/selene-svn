@@ -18,7 +18,7 @@ use nsh_core::{
 use super::{
     Client, State, Tab, action, caption,
     commit::{note, words},
-    in_background, palette,
+    in_background, palette, prompts,
 };
 use crate::svn::{
     Cancel, ChangeKind, Incoming, IncomingItem, Meets, SvnError, UpdateError, UpdateProblem,
@@ -243,6 +243,11 @@ impl State {
                 // Then there is nothing the user has to read first.
                 let fine = matches!(&result, Ok(updated) if updated.conflicts == 0)
                     || matches!(&result, Err(e) if e.problem == UpdateProblem::Stopped);
+                // The user just said no, and is not asked again right away.
+                let refused = matches!(&result, Err(e) if matches!(
+                    e.problem,
+                    UpdateProblem::Authentication | UpdateProblem::Certificate
+                ));
                 batch(|| {
                     update.closing.set(false);
                     update.stage.set(match result {
@@ -250,7 +255,9 @@ impl State {
                         Err(error) => Stage::Failed(error),
                     });
                     self.snapshot.refetch();
-                    self.ask_again();
+                    if !refused {
+                        self.ask_again();
+                    }
                 });
                 if closing && fine && untracked(|| self.resolve.unfinished()) == 0 {
                     window.with(|window| window.close());
@@ -615,7 +622,7 @@ fn footer(state: State, summary: Memo<Option<Summary>>) -> impl IntoElement {
             Stage::Idle => view().into_element(),
             Stage::Running { .. } | Stage::Stopping => progress(update).into_element(),
             Stage::Done { updated, revision } => done(state, updated, revision).into_element(),
-            Stage::Failed(error) => failed(error).into_element(),
+            Stage::Failed(error) => failed(state, error, start).into_element(),
         }))
         .child(dynamic(move || {
             if update.running() {
@@ -703,7 +710,11 @@ fn done(state: State, updated: Updated, revision: u64) -> impl IntoElement {
         .children(any.then(|| action("Show conflicts", false, move || state.show_conflicts())))
 }
 
-fn failed(error: UpdateError) -> impl IntoElement {
+fn failed(
+    state: State,
+    error: UpdateError,
+    again: impl Fn() + Clone + 'static,
+) -> impl IntoElement {
     let color = if error.problem == UpdateProblem::Stopped {
         palette::muted()
     } else {
@@ -719,6 +730,7 @@ fn failed(error: UpdateError) -> impl IntoElement {
                 .text_color(color),
         )
         .children((!error.detail.is_empty()).then(|| words(error.detail)))
+        .children(prompts::other_sign_in(state, error.problem, again))
 }
 
 /// What shows beside the list while there is nothing in it to show.
@@ -755,6 +767,9 @@ pub fn nothing(state: State) -> AnyElement {
                     .max_w(px(520.0)),
             )
             .child(super::main_button("Try again", move || state.ask_again()))
+            .children(prompts::other_sign_in(state, error.problem, move || {
+                state.ask_again();
+            }))
             .into_element();
     }
     super::centered()

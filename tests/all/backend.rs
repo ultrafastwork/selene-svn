@@ -1,11 +1,7 @@
 //! The backend against the real `svn`.
 
-use crate::common::{Fixture, svn_program};
-use ultra_svn::svn::{Cancel, Change, ChangeKind, Diff, SvnBackend, SvnCli, SvnError};
-
-fn client() -> SvnCli {
-    SvnCli::at(svn_program()).unwrap()
-}
+use crate::common::{Fixture, client};
+use ultra_svn::svn::{Cancel, Change, ChangeKind, Diff, SvnBackend, SvnError};
 
 fn text(old: &str, new: &str) -> Diff {
     Diff::Text {

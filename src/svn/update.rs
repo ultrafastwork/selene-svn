@@ -6,11 +6,13 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Read},
     path::Path,
+    sync::PoisonError,
 };
 
 use super::{
     Cancel, Change, ChangeKind, CommitProblem, Diff, SvnBackend, SvnError,
-    cli::{SvnCli, local, read_limited, target},
+    auth::Auth,
+    cli::{Place, SvnCli, local, read_limited, target},
     commit, names,
     plan::find,
     stamp::Stamp,
@@ -74,6 +76,8 @@ pub struct Updated {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateProblem {
     Authentication,
+    /// The server knows the user, who may not do this.
+    Forbidden,
     Certificate,
     Network,
     /// The working copy is locked by another operation, or by one that was cut off.
@@ -96,10 +100,13 @@ impl UpdateProblem {
     pub fn explanation(self) -> &'static str {
         match self {
             UpdateProblem::Authentication => {
-                "The server asks for a sign-in, and none that it accepts is saved. Sign in once with TortoiseSVN or svn, let it save the password, then try again."
+                "The server asks for a sign-in, and it got none that it accepts. Try again to sign in."
+            }
+            UpdateProblem::Forbidden => {
+                "You are not allowed to do this. Ask whoever runs the server for access, or sign in as someone else."
             }
             UpdateProblem::Certificate => {
-                "The server's certificate can't be verified. If you trust it, open the repository once with TortoiseSVN or svn, accept the certificate permanently, then try again."
+                "The server's certificate can't be verified, and you haven't trusted it. Try again to look at it."
             }
             UpdateProblem::Network => {
                 "The server can't be reached. Check your connection, then try again."
@@ -150,7 +157,8 @@ impl From<SvnError> for UpdateError {
         };
         let found = CommitProblem::of(&text);
         let problem = match found {
-            _ if text.contains("E230001") => UpdateProblem::Certificate,
+            CommitProblem::Certificate => UpdateProblem::Certificate,
+            CommitProblem::Forbidden => UpdateProblem::Forbidden,
             CommitProblem::Authentication => UpdateProblem::Authentication,
             CommitProblem::Network => UpdateProblem::Network,
             CommitProblem::WorkingCopyLocked => UpdateProblem::WorkingCopyLocked,
@@ -182,7 +190,7 @@ pub(super) fn incoming(
         "--non-interactive",
         ".",
     ];
-    let found = svn.run_in(Some(root), args, cancel, |out| {
+    let found = svn.ask(Place::Copy(root), Some(root), &args, cancel, |out| {
         xml::updates(BufReader::with_capacity(64 * 1024, out), root)
     })?;
     let locals = found.locals;
@@ -274,7 +282,13 @@ pub(super) fn merges(
                 OsStr::new(&range),
                 &source,
             ];
-            let output = svn.run_in(Some(&folder), args, cancel, read_limited)?;
+            let output = svn.ask(
+                Place::Copy(root),
+                Some(&folder),
+                &args,
+                cancel,
+                read_limited,
+            )?;
             let conflict = names::decode(&output).contains("Summary of conflicts:");
             Ok((item.change.path.clone(), !conflict))
         })
@@ -315,7 +329,7 @@ fn theirs<T>(
     change: &Change,
     revision: u64,
     cancel: &Cancel,
-    read: impl FnOnce(&mut dyn Read) -> Result<T, SvnError>,
+    read: impl FnMut(&mut dyn Read) -> Result<T, SvnError>,
 ) -> Result<T, SvnError> {
     let place = if change.kind == ChangeKind::Modified {
         target(root, &change.path)
@@ -331,7 +345,7 @@ fn theirs<T>(
         OsStr::new(&revision),
         &place,
     ];
-    svn.run_in(Some(root), args, cancel, read)
+    svn.ask(Place::Copy(root), Some(root), &args, cancel, read)
 }
 
 /// The URL of a path that may not be in the working copy yet, from the nearest
@@ -383,7 +397,16 @@ pub(super) fn update(
 ) -> Result<Updated, UpdateError> {
     // After a commit, or an update in another client, items can be newer than that
     // revision. This would take them back to it.
-    if incoming.stamp.is_none() || Stamp::of(root) != incoming.stamp {
+    let mut expected = incoming.stamp.clone();
+    {
+        let refused = svn.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((before, after)) = &*refused
+            && expected.as_ref() == Some(before)
+        {
+            expected = Some(after.clone());
+        }
+    }
+    if expected.is_none() || Stamp::of(root) != expected {
         return Err(UpdateError::new(UpdateProblem::Changed, ""));
     }
     let path = if folder == "." {
@@ -410,7 +433,30 @@ pub(super) fn update(
         args.push(OsStr::new("--parents"));
     }
     args.push(&path);
-    let result = svn.run_in(Some(root), args, cancel, |out| read(out, progress));
+    let result = loop {
+        let access = svn.access(Place::Copy(root), cancel)?;
+        let read = |out: &mut dyn Read| read(out, progress);
+        let error = match svn.run_as(&access, Some(root), &args, cancel, read) {
+            Ok(done) => {
+                svn.auth.accepted(&access);
+                break Ok(done);
+            }
+            Err(error) => error,
+        };
+        // Refused, it still wrote to the database. Nothing else may until it runs again,
+        // however long the user takes to sign in.
+        let after = Stamp::of(root);
+        if Auth::is_refusal(&error) {
+            *svn.refused.lock().unwrap_or_else(PoisonError::into_inner) =
+                incoming.stamp.clone().zip(after.clone());
+        }
+        if let Err(error) = svn.settle(Place::Copy(root), access, error, cancel) {
+            break Err(error);
+        }
+        if Stamp::of(root) != after {
+            return Err(UpdateError::new(UpdateProblem::Changed, ""));
+        }
+    };
     match result {
         Err(SvnError::Cancelled) => Err(stopped(svn, root, incoming)),
         result => Ok(result?),

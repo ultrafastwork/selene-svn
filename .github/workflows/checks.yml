@@ -52,7 +52,7 @@ jobs:
             $signature = Get-AuthenticodeSignature $program
             if ($signature.Status -ne 'Valid') { throw "$program is not signed: $($signature.Status)" }
             $version = & $program --version --quiet
-            if ([version]$version -lt [version]'1.14.5') { throw "$name $version is too old" }
+            if ([version]$version -lt [version]'1.15.0') { throw "$name $version is too old" }
             "$name $version"
           }
       - run: rustup toolchain install stable --profile minimal && rustup default stable
