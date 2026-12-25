@@ -5,6 +5,7 @@ mod merge;
 pub mod recent;
 pub mod svn;
 mod ui;
+mod when;
 
 use nsh_core::{element::Root, prelude::*};
 

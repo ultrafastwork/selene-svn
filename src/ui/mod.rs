@@ -1,9 +1,10 @@
-//! The Changes and Diff screen.
+//! The screen: the lists of changes, of what is incoming and of the log, and the diff.
 
 mod changes;
 mod commit;
 mod diff;
 mod incoming;
+mod log;
 mod palette;
 mod resolve;
 mod revert;
@@ -27,6 +28,7 @@ use crate::{
 
 use commit::Commit;
 use incoming::Update;
+use log::Log;
 use resolve::Resolve;
 use revert::Reverts;
 
@@ -44,6 +46,7 @@ struct Snapshot {
 enum Tab {
     Changes,
     Incoming,
+    Log,
 }
 
 /// The screen's state. Every part is a handle, so it is copied into closures.
@@ -61,6 +64,8 @@ struct State {
     tab: Signal<Tab>,
     update: Update,
     loaded: incoming::Loaded,
+    log: Log,
+    log_loaded: log::Loaded,
     resolve: Resolve,
     reverts: Reverts,
     window: Stored<WindowRef>,
@@ -70,6 +75,7 @@ impl State {
     fn new(
         commit: Commit,
         update: Update,
+        log: Log,
         resolve: Resolve,
         reverts: Reverts,
         window: WindowRef,
@@ -101,6 +107,7 @@ impl State {
                 })
             },
         );
+        let tab = signal(Tab::Changes);
         State {
             client,
             folder,
@@ -109,9 +116,11 @@ impl State {
             picked: signal(None),
             filter: signal(String::new()),
             commit,
-            tab: signal(Tab::Changes),
+            tab,
             update,
             loaded: update.load(client, folder),
+            log,
+            log_loaded: log::load(log, client, tab),
             resolve,
             reverts,
             window: stored(window),
@@ -150,6 +159,7 @@ impl State {
         } else {
             self.snapshot.refetch();
             self.ask_again();
+            self.refresh_log();
         }
     }
 
@@ -171,13 +181,14 @@ impl State {
                         self.commit.folder_changed();
                         self.tab.set(Tab::Changes);
                         self.update.folder_changed();
+                        self.log.folder_changed();
                         self.resolve.folder_changed();
                         self.reverts.folder_changed();
                         self.folder.set(Some(folder));
                     });
                 }
                 Ok(None) => {}
-                Err(error) => log::warn!("no folder dialog: {error}"),
+                Err(error) => ::log::warn!("no folder dialog: {error}"),
             }
         });
     }
@@ -214,6 +225,7 @@ pub fn App() -> impl IntoElement {
     attributes.min_size = Some(Some(size(px(720.0), px(420.0))));
     let commit = Commit::new();
     let update = Update::new();
+    let log = Log::new();
     let resolve = Resolve::new();
     let reverts = Reverts::new();
     app_window()
@@ -235,7 +247,7 @@ pub fn App() -> impl IntoElement {
         })
         .content(move || {
             let window = current_window();
-            let state = State::new(commit, update, resolve, reverts, window);
+            let state = State::new(commit, update, log, resolve, reverts, window);
             state.window.with(|window| {
                 window.on_close_press(move |_| {
                     commit.close_pressed();
@@ -345,12 +357,13 @@ fn workspace(state: State) -> impl IntoElement {
         .child(
             resizable_panel()
                 .size(px(320.0))
-                .size_range(px(220.0)..px(560.0))
+                .size_range(px(260.0)..px(560.0))
                 .bg(palette::panel())
                 .child(tabs(state))
                 .child(dynamic(move || match state.tab.get() {
                     Tab::Changes => changes::panel(state).into_element(),
                     Tab::Incoming => incoming::panel(state).into_element(),
+                    Tab::Log => log::panel(state).into_element(),
                 })),
         )
         .child(resizable_panel().child(diff::panel(state)))
@@ -382,6 +395,7 @@ fn tabs(state: State) -> impl IntoElement {
                 .flex_1()
                 .test_id("tab-incoming"),
         )
+        .child(segment("Log", is(Tab::Log), move || state.open_log()).test_id("tab-log"))
 }
 
 /// The frame around [`segment`]s, of which one is chosen.

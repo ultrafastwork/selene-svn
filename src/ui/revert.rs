@@ -324,7 +324,7 @@ pub fn whole(state: State, change: Change, seen: Seen) -> impl IntoElement {
 }
 
 /// A button as small as those in the title bar.
-fn compact(
+pub fn compact(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {

@@ -157,6 +157,27 @@ impl Fixture {
         run(&mut command);
     }
 
+    /// Adds `count` revisions that each make a folder, with long messages, at once.
+    pub fn load_revisions(&self, count: u64) {
+        let first = self.youngest() + 1;
+        let mut dump = "SVN-fs-dump-format-version: 2\n\n".to_owned();
+        for at in first..first + count {
+            let message = format!("Revision {at} {}", "of many ".repeat(40));
+            let props = format!("K 7\nsvn:log\nV {}\n{message}\nPROPS-END\n", message.len());
+            let size = props.len();
+            dump += &format!(
+                "Revision-number: {at}\nProp-content-length: {size}\nContent-length: {size}\n\n\
+                 {props}\nNode-path: folder-{at}\nNode-kind: dir\nNode-action: add\n\n\n"
+            );
+        }
+        let file = self.temp.path().join("dump");
+        fs::write(&file, dump).unwrap();
+        run(Command::new(svn_program().with_file_name("svnadmin.exe"))
+            .args(["load", "--quiet", "--no-flush-to-disk"])
+            .arg(self.repository())
+            .stdin(fs::File::open(&file).unwrap()));
+    }
+
     /// Makes `script` (a batch file) the repository's `name` hook.
     pub fn hook(&self, name: &str, script: &str) {
         let hook = self.repository().join("hooks").join(format!("{name}.bat"));

@@ -6,13 +6,16 @@ use nsh_base::{
 use nsh_core::{EllipsizeMode, PointerEvents, element::ComponentRef, prelude::*};
 
 use super::{
-    State, Tab, caption, centered, in_background, incoming, palette, resolve, revert, segment,
+    State, Tab, caption, centered, in_background, incoming, log, palette, resolve, revert, segment,
     segments,
 };
 use crate::{
     lines,
-    svn::{Change, ChangeKind, Diff, IncomingItem, Seen, SvnError, Swap},
+    svn::{Change, ChangeKind, Diff, IncomingItem, LogSource, Seen, SvnError, Swap, Touched},
 };
+
+/// A header at least this wide has room for longer words.
+const WIDE: f32 = 640.0;
 
 /// What the diff is of.
 #[derive(Clone)]
@@ -20,6 +23,8 @@ enum Subject {
     Local(Change),
     /// What the server did, and the revision it is from.
     Incoming(IncomingItem, u64),
+    /// What a revision did, and the log it is in.
+    Logged(Touched, u64, LogSource),
 }
 
 impl Subject {
@@ -29,13 +34,46 @@ impl Subject {
             Tab::Incoming => state
                 .current_incoming()
                 .map(|(item, revision)| Subject::Incoming(item, revision)),
+            Tab::Log => state
+                .current_touched()
+                .map(|(item, revision, source)| Subject::Logged(item, revision, source)),
         }
     }
 
-    fn change(&self) -> &Change {
+    fn path(&self) -> &str {
         match self {
-            Subject::Local(change) => change,
-            Subject::Incoming(item, _) => &item.change,
+            Subject::Local(change) => &change.path,
+            Subject::Incoming(item, _) => &item.change.path,
+            Subject::Logged(item, ..) => &item.path,
+        }
+    }
+
+    fn tab(&self) -> Tab {
+        match self {
+            Subject::Local(_) => Tab::Changes,
+            Subject::Incoming(..) => Tab::Incoming,
+            Subject::Logged(..) => Tab::Log,
+        }
+    }
+
+    /// What the button for the log of this item shows, and whether it is a folder.
+    fn place(&self, state: State) -> Option<(log::Place, bool)> {
+        let here = |change: &Change| {
+            let folder = state.folder.with(|root| {
+                root.as_ref()
+                    .is_some_and(|root| change.on_disk(root).is_dir())
+            });
+            (log::Place::Here(change.path.clone()), folder)
+        };
+        match self {
+            Subject::Local(change) => log::has_history(change).then(|| here(change)),
+            // A new item is not here yet, and the revision that made it is its history.
+            Subject::Incoming(item, _) => {
+                (item.change.kind != ChangeKind::Added).then(|| here(&item.change))
+            }
+            Subject::Logged(item, revision, source) => state
+                .place_of(item, *revision, source)
+                .map(|place| (place, item.folder)),
         }
     }
 
@@ -98,12 +136,15 @@ pub fn panel(state: State) -> impl IntoElement {
             let (subject, seen, diff, stats) = in_background(move |cancel| {
                 let seen = match &subject {
                     Subject::Local(change) => Some(Seen::of(&change.on_disk(&folder))),
-                    Subject::Incoming(..) => None,
+                    _ => None,
                 };
                 let diff = match &subject {
                     Subject::Local(change) => client.diff(&folder, change, cancel)?,
                     Subject::Incoming(item, revision) => {
                         client.incoming_diff(&folder, item, *revision, cancel)?
+                    }
+                    Subject::Logged(item, revision, source) => {
+                        client.touched_diff(source, *revision, item, cancel)?
                     }
                 };
                 let stats = match &diff {
@@ -149,13 +190,7 @@ pub fn panel(state: State) -> impl IntoElement {
             Some(Loaded {
                 subject, content, ..
             }) => match content {
-                Content::Text { .. } => {
-                    let tab = match &subject {
-                        Subject::Local(_) => Tab::Changes,
-                        Subject::Incoming(..) => Tab::Incoming,
-                    };
-                    Body::Text(tab, subject.change().path.clone())
-                }
+                Content::Text { .. } => Body::Text(subject.tab(), subject.path().to_owned()),
                 Content::Properties(changes) => Body::Properties(changes),
                 Content::Notice(notice) => Body::Notice(notice),
             },
@@ -182,12 +217,14 @@ pub fn panel(state: State) -> impl IntoElement {
                 .child(caption("This working copy is as it came from the server."))
                 .into_element(),
             Tab::Incoming => incoming::nothing(state),
+            Tab::Log => log::nothing(state),
         })
     };
     view()
         .flex_1()
         .child(resolve::outcome(state))
         .child(revert::outcome(state))
+        .child(log::message(state))
         .child(dynamic(move || match page.get() {
             Page::Nothing => nothing().into_element(),
             Page::Diff => diff().into_element(),
@@ -195,10 +232,10 @@ pub fn panel(state: State) -> impl IntoElement {
         }))
 }
 
-/// A change with its two texts.
+/// The two texts, and the change if it is a local one.
 #[derive(Clone, PartialEq)]
 struct Texts {
-    change: Change,
+    change: Option<Change>,
     old: SharedString,
     new: SharedString,
 }
@@ -220,10 +257,13 @@ fn texts(
             content: Content::Text { old, new, .. },
             ..
         }) = loaded.get()
-            && subject.change().path == path
-            && matches!(subject, Subject::Local(_)) == (tab == Tab::Changes)
+            && subject.path() == path
+            && subject.tab() == tab
         {
-            let change = subject.change().clone();
+            let change = match subject {
+                Subject::Local(change) => Some(change),
+                _ => None,
+            };
             last.replace(Some(Texts { change, old, new }));
         }
         last.with(|last| last.clone())
@@ -232,16 +272,21 @@ fn texts(
     let width = signal(px(0.0));
     let shown = component_ref::<DiffView>();
     let can = computed(move || {
-        tab == Tab::Changes
-            && texts.with(|t| t.as_ref().is_some_and(|t| revert::has_lines(&t.change)))
+        texts.with(|t| {
+            let change = t.as_ref().and_then(|t| t.change.as_ref());
+            change.is_some_and(revert::has_lines)
+        })
     });
 
     let block = move |hunk: &DiffHunk| {
         let Some(texts) = texts.get().filter(|_| can.get()) else {
             return view().into_element();
         };
+        let Some(change) = texts.change else {
+            return view().into_element();
+        };
         let both = (texts.old, texts.new);
-        revert::in_text(state, &texts.change, both, vec![swap(hunk)], true).into_element()
+        revert::in_text(state, &change, both, vec![swap(hunk)], true).into_element()
     };
     let picked = move |range: &DiffLineRange| {
         // It is also asked about the line under the pointer.
@@ -291,6 +336,9 @@ fn lines_button(
     layout: Signal<DiffLayout>,
     width: Signal<Points>,
 ) -> AnyElement {
+    let Some(change) = texts.change else {
+        return view().into_element();
+    };
     let hunks = shown.api::<DiffViewApi>().map(|api| api.hunks());
     let hunks: Vec<Swap> = hunks.unwrap_or_default().iter().map(swap).collect();
     let is_old = range.side == DiffSide::Old;
@@ -330,7 +378,7 @@ fn lines_button(
         .flex_row()
         .justify_end()
         .pointer_events(PointerEvents::BoxNone)
-        .child(revert::in_text(state, &texts.change, both, swaps, false))
+        .child(revert::in_text(state, &change, both, swaps, false))
         .into_element()
 }
 
@@ -365,12 +413,16 @@ fn header(
         Some(_) => Subject::of(state),
         None => loaded.get().map(|l| l.subject),
     };
-    let path = move || subject().map_or_else(String::new, |s| s.change().path.clone());
+    let path = move || subject().map_or_else(String::new, |s| s.path().to_owned());
     let detail = move || {
         let Some(subject) = subject() else {
             return String::new();
         };
-        let change = subject.change();
+        let change = match &subject {
+            Subject::Local(change) => change,
+            Subject::Incoming(item, _) => &item.change,
+            Subject::Logged(item, revision, _) => return log::detail(item, *revision),
+        };
         let mut detail = change.kind.label().to_owned();
         if let Subject::Incoming(item, revision) = &subject {
             detail = format!("{detail} on the server, up to r{revision}");
@@ -398,6 +450,11 @@ fn header(
             && state.current().as_ref() == Some(&change))
         .then_some((change, seen?))
     });
+    let place = computed(move || {
+        let loaded = loaded.get().filter(|_| loaded.error().is_none())?;
+        loaded.subject.place(state)
+    });
+    let width = signal(px(0.0));
     let added = move || format!("+{}", stats.get().unwrap_or_default().added);
     let deleted = move || format!("−{}", stats.get().unwrap_or_default().deleted);
     view()
@@ -408,6 +465,7 @@ fn header(
         .px_4()
         .border_b_1()
         .border_color(palette::border())
+        .on_layout(move |frame: &Bounds<Points>| width.set(frame.size.width))
         .child(
             view()
                 .flex_1()
@@ -432,6 +490,24 @@ fn header(
                     .child(count(deleted, palette::deleted()))
             },
         ))
+        .child(dynamic(move || match place.get() {
+            Some((place, folder)) => {
+                let long = if folder {
+                    "Log of this folder"
+                } else {
+                    "Log of this file"
+                };
+                // The path needs the room in a narrow window.
+                let label = move || {
+                    if width.get() < px(WIDE) { "Log" } else { long }
+                };
+                revert::compact(label, move || state.open_log_of(place.clone()))
+                    .accessibility_label(long)
+                    .test_id("log-of-this")
+                    .into_element()
+            }
+            None => view().into_element(),
+        }))
         .child(dynamic(move || match whole.get() {
             Some((change, seen)) => revert::whole(state, change, seen).into_element(),
             None => view().into_element(),
